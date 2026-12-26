@@ -32,13 +32,13 @@ object Migrations {
         sql.transaction {
             migrateDocuments(sql)
             migrateCollections(sql)
-            migrateJobs(sql)
             migrateFavorites(sql)
             migrateConversations(sql)
             dropOldTables(sql)
             upgradeSyncStates(sql)
             cleanSyncBookkeeping(sql)
         }
+        migrateJobs(sql)
         rebuildTriggers(sql)
         for (kind in EntitySpec.SEED_VERSIONS.keys) {
             val root = EntitySpec.spec(kind)!![0]
@@ -199,8 +199,29 @@ object Migrations {
                 )
             }
         }
-        sql.exec("ALTER TABLE jobs DROP COLUMN status_json")
-        sql.exec("ALTER TABLE jobs DROP COLUMN runtime_json")
+        rebuildJobs(sql)
+    }
+
+    /**
+     * 去掉 status_json / runtime_json 两列:整表重建。
+     * ALTER TABLE … DROP COLUMN 要 SQLite 3.35+(Android 13 / HarmonyOS 4 的老系统没有),
+     * 而且 jobs 被十来张表外键指着,RENAME 会把那些外键改指到临时表上;重建同名表则都不受影响。
+     */
+    private fun rebuildJobs(sql: Sql) {
+        sql.exec("PRAGMA foreign_keys=OFF")
+        try {
+            sql.exec(Schema.jobsTable("jobs_upgrade_new"))
+            val columns = sql.query("PRAGMA table_info(jobs)").rows.map { it[1] as String }
+                .filter { it != "status_json" && it != "runtime_json" }
+            val names = columns.joinToString(", ") { "\"$it\"" }
+            sql.exec("INSERT INTO jobs_upgrade_new($names) SELECT $names FROM jobs")
+            sql.exec("DROP TABLE jobs")
+            sql.exec("ALTER TABLE jobs_upgrade_new RENAME TO jobs")
+            sql.exec("CREATE INDEX IF NOT EXISTS idx_jobs_updated_at ON jobs(updated_at DESC)")
+            sql.exec("CREATE INDEX IF NOT EXISTS idx_jobs_upload_id ON jobs(upload_id)")
+        } finally {
+            sql.exec("PRAGMA foreign_keys=ON")
+        }
     }
 
     private fun migrateFavorites(sql: Sql) {

@@ -252,6 +252,40 @@ class LegacyUpgradeTest {
         assertEquals("Legacy Book", text(connection, "SELECT title FROM item_references WHERE item_id = '$doc'"))
     }
 
+    /** 老系统(HarmonyOS 4 / Android 12,SQLite 3.32)没有 DROP COLUMN:迁移照样成功,外键仍指 jobs。 */
+    private class NoDropColumnSql(private val inner: JdbcSql) : com.retainpdf.android.core.db.Sql {
+        override fun exec(sql: String, args: List<Any?>) {
+            if (sql.contains("DROP COLUMN")) {
+                throw java.sql.SQLException("[SQLITE_ERROR] SQL error or missing database (near \"DROP\": syntax error)")
+            }
+            inner.exec(sql, args)
+        }
+
+        override fun query(sql: String, args: List<Any?>) = inner.query(sql, args)
+        override fun <T> transaction(block: () -> T): T = inner.transaction(block)
+    }
+
+    @Test
+    fun legacyMigratesOnOldSqlite() {
+        val (connection, _) = legacyDevice("tablet")
+        val sql = NoDropColumnSql(JdbcSql(connection))
+        for (statement in com.retainpdf.android.data.db.Schema.CREATE_STATEMENTS +
+            com.retainpdf.android.data.db.SyncSchema.CREATE_STATEMENTS +
+            com.retainpdf.android.data.db.SyncSchema.triggerStatements()) {
+            sql.exec(statement)
+        }
+        Migrations.run(sql)
+        assertEquals("succeeded", text(connection, "SELECT status FROM jobs WHERE job_id = '$job'"))
+        assertEquals("translate", text(connection, "SELECT stage FROM job_stage_history WHERE job_id = '$job'"))
+        val columns = JdbcSql(connection).query("PRAGMA table_info(jobs)").rows.map { it[1] }
+        assertTrue(!columns.contains("status_json") && !columns.contains("runtime_json"))
+        // 子表外键没有被改名带偏:删任务照样级联删产物。
+        sql.exec("INSERT INTO artifacts(job_id, artifacts_json) VALUES('$job', '{}')")
+        sql.exec("PRAGMA foreign_keys=ON")
+        sql.exec("DELETE FROM jobs WHERE job_id = '$job'")
+        assertEquals(0, text(connection, "SELECT COUNT(*) FROM artifacts WHERE job_id = '$job'")!!.toInt())
+    }
+
     @Test
     fun upgradedTabletSyncsWithLatestRust() {
         assumeTrue("跳过:未找到 interop-check", exe != null)

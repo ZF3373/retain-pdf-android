@@ -10,6 +10,40 @@ object Schema {
     /** 本机表结构的版本(记在 sync_state 的 schema_version,升级后重放等待区)。 */
     const val SCHEMA_VERSION = 56
 
+    /** jobs 建表语句;老库升级时同一份定义换个表名重建(老系统 SQLite 不支持 DROP COLUMN)。 */
+    fun jobsTable(name: String): String = """
+        CREATE TABLE IF NOT EXISTS "$name" (
+            job_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            upload_id TEXT,
+            pid INTEGER,
+            command_json TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            error TEXT,
+            stage TEXT,
+            stage_detail TEXT,
+            progress_current INTEGER,
+            progress_total INTEGER,
+            log_tail_json TEXT NOT NULL,
+            result_json TEXT,
+            failure_json TEXT,
+            document_id TEXT,
+            run_generation INTEGER NOT NULL DEFAULT 0,
+            worker_identity TEXT,
+            owner_user_id TEXT NOT NULL DEFAULT 'local',
+            status TEXT NOT NULL DEFAULT 'queued',
+            workflow TEXT NOT NULL DEFAULT 'book',
+            parent_job_id TEXT REFERENCES jobs(job_id) ON DELETE SET NULL,
+            stage_entered_at TEXT,
+            last_error_at TEXT,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            last_retry_at TEXT
+        )
+    """.trimIndent()
+
     val CREATE_STATEMENTS: List<String> = listOf(
         """
         CREATE TABLE IF NOT EXISTS uploads (
@@ -205,38 +239,7 @@ object Schema {
             PRIMARY KEY(collection_id, item_id)
         )
         """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS jobs (
-            job_id TEXT PRIMARY KEY,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            started_at TEXT,
-            finished_at TEXT,
-            upload_id TEXT,
-            pid INTEGER,
-            command_json TEXT NOT NULL,
-            request_json TEXT NOT NULL,
-            error TEXT,
-            stage TEXT,
-            stage_detail TEXT,
-            progress_current INTEGER,
-            progress_total INTEGER,
-            log_tail_json TEXT NOT NULL,
-            result_json TEXT,
-            failure_json TEXT,
-            document_id TEXT,
-            run_generation INTEGER NOT NULL DEFAULT 0,
-            worker_identity TEXT,
-            owner_user_id TEXT NOT NULL DEFAULT 'local',
-            status TEXT NOT NULL DEFAULT 'queued',
-            workflow TEXT NOT NULL DEFAULT 'book',
-            parent_job_id TEXT REFERENCES jobs(job_id) ON DELETE SET NULL,
-            stage_entered_at TEXT,
-            last_error_at TEXT,
-            retry_count INTEGER NOT NULL DEFAULT 0,
-            last_retry_at TEXT
-        )
-        """.trimIndent(),
+        jobsTable("jobs"),
         "CREATE INDEX IF NOT EXISTS idx_jobs_updated_at ON jobs(updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_jobs_upload_id ON jobs(upload_id)",
         """

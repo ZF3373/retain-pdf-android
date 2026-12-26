@@ -24,16 +24,32 @@ class AppDatabase private constructor(context: Context) {
 
     init {
         dbFile.parentFile?.mkdirs()
-        database = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
-        database.rawQuery("PRAGMA journal_mode=WAL", null).use { it.moveToFirst() }
-        database.execSQL("PRAGMA foreign_keys=ON")
-        database.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() }
-        sql = LockedSql(AndroidSql(database), lock)
-        for (statement in Schema.CREATE_STATEMENTS + SyncSchema.CREATE_STATEMENTS + SyncSchema.triggerStatements()) {
-            sql.exec(statement)
+        var opened: SQLiteDatabase? = null
+        try {
+            val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+            opened = db
+            db.rawQuery("PRAGMA journal_mode=WAL", null).use { it.moveToFirst() }
+            db.execSQL("PRAGMA foreign_keys=ON")
+            db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() }
+            sql = LockedSql(AndroidSql(db), lock)
+            for (statement in Schema.CREATE_STATEMENTS + SyncSchema.CREATE_STATEMENTS + SyncSchema.triggerStatements()) {
+                sql.exec(statement)
+            }
+            Migrations.run(sql)
+            syncDb = SyncDb(sql)
+        } catch (e: Exception) {
+            runCatching { opened?.close() }
+            runCatching { writeInitError(e) }
+            throw e
         }
-        Migrations.run(sql)
-        syncDb = SyncDb(sql)
+        database = opened!!
+    }
+
+    /** 打不开库时把原因留在数据目录,adb 或文件管理能拿到,便于排查。 */
+    private fun writeInitError(e: Exception) {
+        val trace = java.io.StringWriter()
+        e.printStackTrace(java.io.PrintWriter(trace))
+        File(dataRoot, "init-error.txt").writeText("Android API ${android.os.Build.VERSION.SDK_INT}\n$trace")
     }
 
     fun <T> use(block: (Sql) -> T): T = synchronized(lock) { block(sql) }
