@@ -1,0 +1,16 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+shots/
+tools/interop-check/target/
+tools/interop-check/build/
+tools/interop-check/runner/target/
+*.keystore
+keystore.properties

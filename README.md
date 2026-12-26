@@ -1,0 +1,83 @@
+# RetainPDF Android(平板版)
+
+Windows 论文翻译软件 [RetainPDF](https://github.com/ZF3373/retain-pdf) 的安卓平板 companion 应用:
+**通过与电脑版完全相同的网盘同步文件夹/协议同步数据**,在平板上阅读电脑翻译好的论文,并把阅读状态、收藏、改名、术语表等改动同步回电脑。
+
+Kotlin + Jetpack Compose 实现,平板横屏 NavigationRail 布局;minSdk 26(Android 8.0),targetSdk 35。
+
+## 功能
+
+- **书架**:封面网格、搜索、未读/在读/读完筛选;导入本地 PDF(编号规则与电脑版一致,document_id = 内容 sha256)
+- **阅读器**:译文 / 原文·译文双栏对照(同步翻页)/ 原文三种模式,PdfRenderer 渲染、捏合缩放、页码跳转、选段收藏
+- **整理**:合集、收藏(带笔记)、术语表编辑;AI 对话记录只读查看
+- **同步**:与电脑版同一同步文件夹,两种接入方式(见下);60 秒自动一轮 + 立即同步;显示其它设备、等待区、上次结果
+- 翻译本身请在电脑版进行(需要 OCR 与排版引擎),平板负责阅读与整理
+
+## 与电脑版同步(两种方式任选)
+
+### 方式一:WebDAV(推荐,坚果云等)
+
+1. 电脑版 RetainPDF 设置 → 同步,选 WebDAV,填地址(如 `https://dav.jianguoyun.com/dav/RetainPDF`)、账号、应用密码,开启同步。
+2. 平板 App「同步」页选 **WebDAV**,填**同一个地址**、同一账号与应用密码(坚果云在网页端「安全选项」里生成应用密码),打开开关。
+3. 点「测试连接」确认,随后「立即同步」。电脑翻译好的书连封面、原文、译文 PDF 一起到平板。
+
+群晖 / Nextcloud / Alist 等任何标准 WebDAV 服务同理,地址填到同步目录一级。
+
+### 方式二:网盘同步到本机的文件夹(SAF)
+
+适合用 FolderSync、坚果云「文件同步」等把网盘目录落到平板本地存储的情况:
+
+1. 电脑版同步方式选「文件夹」,指向网盘客户端在电脑上同步的目录。
+2. 平板上用 FolderSync 等把**同一个网盘目录**同步到本机某文件夹。
+3. 平板 App「同步」页选 **网盘文件夹**,通过系统文件选择器授权该目录,打开开关。
+
+若所选目录还没有 `format.json`,应用会自动在其下建 `RetainPDF-Sync` 子目录作为同步根(与电脑版行为一致);电脑版那边也要指到这个子目录。
+
+### 同步协议兼容性
+
+完整移植电脑版 v3 同步协议(format.json / devices/<id>/changes JSONL 段 + pack 文件、HLC 混合逻辑时钟逐字段合并、删除记录、等待区重试、段压缩整理、路径令牌改写、缓存排除),Kotlin 实现与 Rust 原版引擎**双向互通**,详见测试。
+
+## 构建
+
+需要 JDK 17、Android SDK(platform 35)、Gradle 8.9:
+
+```powershell
+$env:JAVA_HOME='<JDK17>'
+$env:ANDROID_HOME='<Android SDK>'
+gradle -p retain-pdf-android :app:assembleRelease
+```
+
+产物 `app/build/outputs/apk/release/app-release.apk`(当前用 debug 签名,可直接安装;发布请换成自己的签名)。
+安装:`adb install -r app-release.apk`。
+
+## 测试
+
+```powershell
+gradle -p retain-pdf-android :app:testDebugUnitTest
+```
+
+21 项测试:
+
+- `SyncKotlinTest`(11):纯 Kotlin 双设备互通(合并、删除、整理、等待区等)
+- `InteropTest`(8):Kotlin ↔ **Rust 原版 SyncEngine** 经同一文件夹双向互通(整书到达、路径改写、缓存排除、字段合并、删除复活、压缩互读、术语表)
+- `WebDavInteropTest`(2):Kotlin ↔ Rust 经真实 HTTP WebDAV 互通、错误密码报错
+
+Rust 对照工具在 `tools/interop-check`(path 依赖原版源码仓库,构建方法见其 README;未构建时互通测试自动跳过,11 项纯 Kotlin 测试不受影响)。
+`tools/smoke/` 是模拟器端到端冒烟脚本(造电脑版数据 → 本机 WebDAV → 平板同步 → 阅读器截图)。
+
+## 项目结构
+
+```
+app/src/main/java/com/retainpdf/android/
+  core/sync/    同步协议(HLC、SyncDb、SyncStore、SyncEngine、Folder/WebDAV/SAF 后端)
+  core/db/      SQL 抽象(测试用 JDBC,真机用 Android SQLite)
+  data/         AppDatabase、Library(书/合集/收藏/术语表 CRUD)、Schema(与电脑版列集一致)
+  sync/         SyncManager(设置、60s 循环、状态)
+  ui/           Compose 界面(书架/阅读器/合集/收藏/术语表/对话/同步)
+```
+
+## 限制
+
+- 翻译、OCR、AI 问答在电脑版进行;平板阅读、整理、同步(AI 对话记录只读)
+- SAF 文件夹方式依赖网盘客户端把文件真正落到本地;纯「网盘 App 内目录」若未暴露给系统文件选择器则不可选,请用 WebDAV 方式
+- WebDAV 密码明文存于应用私有数据库(与电脑版一致),依赖 Android 沙箱保护

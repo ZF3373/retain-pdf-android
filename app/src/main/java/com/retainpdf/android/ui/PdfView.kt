@@ -1,0 +1,153 @@
+package com.retainpdf.android.ui
+
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class PdfDocumentHolder(file: File) : AutoCloseable {
+    private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    val renderer = PdfRenderer(descriptor)
+    val pageCount: Int get() = renderer.pageCount
+    private val lock = Any()
+
+    fun render(pageIndex: Int, widthPx: Int): Bitmap = synchronized(lock) {
+        renderer.openPage(pageIndex).use { page ->
+            val ratio = page.height.toFloat() / page.width.toFloat()
+            val height = (widthPx * ratio).toInt().coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(widthPx, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bitmap
+        }
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            renderer.close()
+            descriptor.close()
+        }
+    }
+}
+
+/** 单个 PDF 的翻页视图;pageState 由外部持有以便双栏同步翻页。 */
+@Composable
+fun PdfPane(
+    file: File?,
+    pagerState: PagerState,
+    modifier: Modifier = Modifier,
+    emptyText: String = "没有文件",
+) {
+    val context = LocalContext.current
+    var holder by remember(file) { mutableStateOf<PdfDocumentHolder?>(null) }
+    var error by remember(file) { mutableStateOf<String?>(null) }
+    DisposableEffect(file) {
+        if (file != null) {
+            try {
+                holder = PdfDocumentHolder(file)
+            } catch (e: Exception) {
+                error = e.message ?: "无法打开 PDF"
+            }
+        }
+        onDispose {
+            holder?.close()
+            holder = null
+        }
+    }
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
+        val current = holder
+        when {
+            file == null -> Text(emptyText, Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.outline)
+            error != null -> Text("打开失败: $error", Modifier.align(Alignment.Center).padding(16.dp), color = MaterialTheme.colorScheme.error)
+            current == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+            else -> {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    beyondViewportPageCount = 1,
+                ) { page ->
+                    PdfPage(current, page, Modifier.fillMaxSize())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfPage(holder: PdfDocumentHolder, pageIndex: Int, modifier: Modifier) {
+    var bitmap by remember(holder, pageIndex) { mutableStateOf<Bitmap?>(null) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(holder, pageIndex) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching { holder.render(pageIndex, 1600) }.getOrNull()
+        }
+    }
+    var scale by remember { mutableStateOf(1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+    Box(
+        modifier
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                    if (newScale > 1f) {
+                        offsetX += pan.x
+                        offsetY += pan.y
+                    } else {
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
+                    scale = newScale
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val image = bitmap
+        if (image == null) {
+            CircularProgressIndicator()
+        } else {
+            Image(
+                bitmap = image.asImageBitmap(),
+                contentDescription = "第 ${pageIndex + 1} 页",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                    },
+            )
+        }
+    }
+}
