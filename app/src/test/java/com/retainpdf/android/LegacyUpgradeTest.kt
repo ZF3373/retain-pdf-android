@@ -221,7 +221,7 @@ class LegacyUpgradeTest {
     fun legacyDatabaseMigratesInPlace() {
         val (connection, _) = legacyDevice("tablet")
         val sql = JdbcSql(connection)
-        for (statement in com.retainpdf.android.data.db.Schema.CREATE_STATEMENTS +
+        for (statement in com.retainpdf.android.data.db.Schema.createStatements(true) +
             com.retainpdf.android.data.db.SyncSchema.CREATE_STATEMENTS +
             com.retainpdf.android.data.db.SyncSchema.triggerStatements()) {
             sql.exec(statement)
@@ -269,7 +269,7 @@ class LegacyUpgradeTest {
     fun legacyMigratesOnOldSqlite() {
         val (connection, _) = legacyDevice("tablet")
         val sql = NoDropColumnSql(JdbcSql(connection))
-        for (statement in com.retainpdf.android.data.db.Schema.CREATE_STATEMENTS +
+        for (statement in com.retainpdf.android.data.db.Schema.createStatements(true) +
             com.retainpdf.android.data.db.SyncSchema.CREATE_STATEMENTS +
             com.retainpdf.android.data.db.SyncSchema.triggerStatements()) {
             sql.exec(statement)
@@ -286,12 +286,41 @@ class LegacyUpgradeTest {
         assertEquals(0, text(connection, "SELECT COUNT(*) FROM artifacts WHERE job_id = '$job'")!!.toInt())
     }
 
+    /** 系统 SQLite 没编 JSON1(HarmonyOS 4 实测):建表去掉 json_valid CHECK,老库照样迁移。 */
+    private class NoJson1Sql(private val inner: JdbcSql) : com.retainpdf.android.core.db.Sql {
+        override fun exec(sql: String, args: List<Any?>) {
+            if (sql.contains("json_valid")) {
+                throw java.sql.SQLException("[SQLITE_ERROR] no such function: json_valid")
+            }
+            inner.exec(sql, args)
+        }
+
+        override fun query(sql: String, args: List<Any?>) = inner.query(sql, args)
+        override fun <T> transaction(block: () -> T): T = inner.transaction(block)
+    }
+
+    @Test
+    fun legacyMigratesWithoutJson1() {
+        val (connection, _) = legacyDevice("tablet")
+        val sql = NoJson1Sql(JdbcSql(connection))
+        for (statement in com.retainpdf.android.data.db.Schema.createStatements(false) +
+            com.retainpdf.android.data.db.SyncSchema.CREATE_STATEMENTS +
+            com.retainpdf.android.data.db.SyncSchema.triggerStatements()) {
+            sql.exec(statement)
+        }
+        Migrations.run(sql)
+        assertEquals("Legacy Book", text(connection, "SELECT title FROM item_references WHERE item_id = '$doc'"))
+        assertEquals("{}", text(connection, "SELECT extra_csl_json FROM item_references WHERE item_id = '$doc'"))
+        assertEquals("succeeded", text(connection, "SELECT status FROM jobs WHERE job_id = '$job'"))
+        assertEquals("old note", text(connection, "SELECT body FROM item_notes WHERE item_id = 'fav-1'"))
+    }
+
     @Test
     fun upgradedTabletSyncsWithLatestRust() {
         assumeTrue("跳过:未找到 interop-check", exe != null)
         val (connection, db) = legacyDevice("tablet")
         val sql = JdbcSql(connection)
-        for (statement in com.retainpdf.android.data.db.Schema.CREATE_STATEMENTS +
+        for (statement in com.retainpdf.android.data.db.Schema.createStatements(true) +
             com.retainpdf.android.data.db.SyncSchema.CREATE_STATEMENTS +
             com.retainpdf.android.data.db.SyncSchema.triggerStatements()) {
             sql.exec(statement)

@@ -91,7 +91,7 @@ object Schema {
             url TEXT NOT NULL DEFAULT '',
             language TEXT NOT NULL DEFAULT '',
             abstract TEXT NOT NULL DEFAULT '',
-            extra_csl_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra_csl_json))
+            extra_csl_json TEXT NOT NULL DEFAULT '{}' JSON_VALID_CHECK
         )
         """.trimIndent(),
         """
@@ -478,4 +478,15 @@ object Schema {
         )
         """.trimIndent(),
     )
+
+    private const val JSON_CHECK = "CHECK (json_valid(extra_csl_json))"
+
+    /**
+     * 老系统(HarmonyOS 4 / Android 12-)的系统 SQLite 可能没编 JSON1,没有 json_valid 函数;
+     * 探测一下,没有就去掉那条 CHECK(写入侧本来就只存合法 JSON,同步协议不受影响)。
+     */
+    fun createStatements(hasJson1: Boolean): List<String> {
+        val replacement = if (hasJson1) JSON_CHECK else ""
+        return CREATE_STATEMENTS.map { it.replace("JSON_VALID_CHECK", replacement) }
+    }
 }

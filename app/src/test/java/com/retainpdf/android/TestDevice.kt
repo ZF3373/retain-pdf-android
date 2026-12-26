@@ -26,7 +26,7 @@ class TestDevice(base: File, name: String, folder: File) {
         connection = DriverManager.getConnection("jdbc:sqlite:${File(root, "db/jobs.db").absolutePath}")
         connection.createStatement().use { it.execute("PRAGMA foreign_keys=ON") }
         val sql = JdbcSql(connection)
-        for (statement in Schema.CREATE_STATEMENTS + SyncSchema.CREATE_STATEMENTS + SyncSchema.triggerStatements()) {
+        for (statement in Schema.createStatements(true) + SyncSchema.CREATE_STATEMENTS + SyncSchema.triggerStatements()) {
             sql.exec(statement)
         }
         Migrations.run(sql)

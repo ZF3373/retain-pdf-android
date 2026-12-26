@@ -32,7 +32,10 @@ class AppDatabase private constructor(context: Context) {
             db.execSQL("PRAGMA foreign_keys=ON")
             db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() }
             sql = LockedSql(AndroidSql(db), lock)
-            for (statement in Schema.CREATE_STATEMENTS + SyncSchema.CREATE_STATEMENTS + SyncSchema.triggerStatements()) {
+            val hasJson1 = runCatching {
+                db.rawQuery("SELECT json_valid('{}')", null).use { it.moveToFirst() }
+            }.isSuccess
+            for (statement in Schema.createStatements(hasJson1) + SyncSchema.CREATE_STATEMENTS + SyncSchema.triggerStatements()) {
                 sql.exec(statement)
             }
             Migrations.run(sql)
