@@ -14,9 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -71,14 +68,15 @@ fun SyncScreen(vm: AppViewModel) {
         }
     }
 
+    val skin = LocalRetainColors.current
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper)) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CloudSync, null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(RetainIcons.CloudSync, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
                     Text("与电脑版同步", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     Switch(
@@ -105,18 +103,19 @@ fun SyncScreen(vm: AppViewModel) {
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("同步位置", style = MaterialTheme.typography.titleSmall)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("folder" to "网盘文件夹", "webdav" to "WebDAV").forEachIndexed { index, (value, label) ->
-                        SegmentedButton(
-                            selected = transport == value,
-                            onClick = { transport = value },
-                            shape = SegmentedButtonDefaults.itemShape(index, 2),
-                        ) { Text(label) }
-                    }
-                }
+                RetainPillTabs(
+                    tabs = listOf(
+                        RetainTab("folder", "网盘文件夹", RetainIcons.Folder),
+                        RetainTab("webdav", "WebDAV", RetainIcons.CloudSync),
+                    ),
+                    active = transport,
+                    onChange = { transport = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    stretch = true,
+                )
                 if (transport == "folder") {
                     Text(
                         "选择网盘客户端同步到本机的文件夹(坚果云「文件同步」、FolderSync 的本地目录等),或网盘 App 通过系统文件选择器暴露的目录。电脑版选的是同一个网盘目录。",
@@ -124,7 +123,7 @@ fun SyncScreen(vm: AppViewModel) {
                         color = MaterialTheme.colorScheme.outline,
                     )
                     OutlinedButton(onClick = { folderPicker.launch(null) }, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Default.Folder, null)
+                        Icon(RetainIcons.Folder, null)
                         Spacer(Modifier.width(8.dp))
                         Text(if (folderUri.isBlank()) "选择同步文件夹" else "重新选择文件夹")
                     }
@@ -191,7 +190,7 @@ fun SyncScreen(vm: AppViewModel) {
             }
         }
 
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("同步状态", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))

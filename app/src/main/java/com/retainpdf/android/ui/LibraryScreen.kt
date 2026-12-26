@@ -1,7 +1,10 @@
 package com.retainpdf.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,22 +18,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Book
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,13 +41,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.retainpdf.android.data.BookRow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
+val cardDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd").withZone(ZoneId.systemDefault())
+
+fun formatCardDate(iso: String?): String {
+    val raw = iso?.trim().orEmpty()
+    if (raw.isEmpty()) return "-"
+    return runCatching { cardDateFormatter.format(Instant.parse(raw)) }.getOrDefault(raw)
+}
+
+/** 书架卡徽标决策表照搬 library-card-badge.ts:翻译成功不挂角标,只给例外状态挂;存档 = active_job_id 为空。 */
+private fun badgeFor(book: BookRow): Triple<String, androidx.compose.ui.graphics.vector.ImageVector, BadgeKind>? = when {
+    book.jobStatus == "failed" && book.hasTranslation -> Triple("更新失败", RetainIcons.Alert, BadgeKind.DANGER_OUTLINE)
+    book.jobStatus == "failed" -> Triple("失败", RetainIcons.Alert, BadgeKind.DANGER)
+    book.jobStatus == "canceled" || book.jobStatus == "cancelled" -> Triple("已取消", RetainIcons.Clock, BadgeKind.MUTED)
+    book.activeJobId == null -> Triple("存档", RetainIcons.Archive, BadgeKind.ARCHIVE)
+    book.jobStatus == "succeeded" && !book.hasTranslation -> Triple("OCR 完成", RetainIcons.ScanText, BadgeKind.SECONDARY)
+    else -> null
+}
+
+private fun isProcessing(book: BookRow): Boolean =
+    book.jobStatus in setOf("running", "queued", "pending", "processing", "validating")
+
+/**
+ * 书架页照搬电脑版 RecentJobsLibrary + LibraryToolbar + BookCard:
+ * 工具栏(标题+数量 / 筛选 / 排序 / 网格·列表切换)+ 3:4 封面卡(阴影、右上徽标、
+ * 中央处理动画、标题两行 + 「N 页 · 日期」副标题)。
+ */
 @Composable
 fun LibraryScreen(
     vm: AppViewModel,
@@ -58,55 +90,64 @@ fun LibraryScreen(
     onManageCollections: (BookRow) -> Unit,
 ) {
     val books by vm.books.collectAsState()
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                selected = vm.statusFilter == null,
-                onClick = { vm.updateStatusFilter(null) },
-                label = { Text("全部 ${books.size}") },
-            )
-            FilterChip(
-                selected = vm.statusFilter == "unread",
-                onClick = { vm.updateStatusFilter("unread") },
-                label = { Text("未读") },
-            )
-            FilterChip(
-                selected = vm.statusFilter == "reading",
-                onClick = { vm.updateStatusFilter("reading") },
-                label = { Text("在读") },
-            )
-            FilterChip(
-                selected = vm.statusFilter == "done",
-                onClick = { vm.updateStatusFilter("done") },
-                label = { Text("读完") },
-            )
+    val skin = LocalRetainColors.current
+    var viewMode by remember { mutableStateOf("grid") }
+    var sortMode by remember { mutableStateOf("updated") }
+    val sorted = remember(books, sortMode) {
+        when (sortMode) {
+            "created" -> books.sortedByDescending { it.addedAt }
+            "opened" -> books.sortedByDescending { it.lastOpenedAt ?: "" }
+            "title" -> books.sortedBy { it.title }
+            else -> books.sortedByDescending { it.updatedAt }
         }
-        if (books.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.Book, null, Modifier.size(64.dp), tint = MaterialTheme.colorScheme.outline)
-                    Spacer(Modifier.height(12.dp))
-                    Text("书架还是空的", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "在「同步」页连接电脑版的网盘同步文件夹,\n或点右上角导入本地 PDF",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                }
+    }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+        // ---- 工具栏 ----
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionTitle(
+                if (vm.collectionFilter != null) "合集" else "全部书库",
+                count = sorted.size,
+            )
+            if (vm.collectionFilter != null) {
+                Text(
+                    "· 显示全部",
+                    Modifier.padding(start = 8.dp).clickable { vm.updateCollectionFilter(null) },
+                    fontSize = 12.sp, color = skin.accent, fontWeight = FontWeight.Medium,
+                )
             }
-        } else {
+            Spacer(Modifier.weight(1f))
+            FilterMenu(vm)
+            Spacer(Modifier.width(6.dp))
+            SortMenu(sortMode) { sortMode = it }
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.height(20.dp).width(1.dp).background(skin.line))
+            Spacer(Modifier.width(10.dp))
+            ViewToggle(viewMode) { viewMode = it }
+        }
+        HorizontalDivider(color = skin.line.copy(alpha = 0.5f), thickness = 1.dp)
+
+        if (sorted.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyState(
+                    RetainIcons.File,
+                    if (vm.searchQuery != null) "没有匹配的书" else "书架还是空的",
+                    if (vm.searchQuery != null) "换个关键词,或清除搜索回到全量列表"
+                    else "在「设置 → 同步」连接电脑版的网盘同步文件夹,\n或点左下角 + 导入本地 PDF",
+                )
+            }
+        } else if (viewMode == "grid") {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 180.dp),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                columns = GridCells.Adaptive(minSize = 150.dp),
+                contentPadding = PaddingValues(top = 16.dp, bottom = 96.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(books, key = { it.documentId }) { book ->
+                items(sorted, key = { it.documentId }) { book ->
                     BookCard(
                         book = book,
                         thumbnail = vm.library.thumbnail(book.documentId),
@@ -117,6 +158,116 @@ fun LibraryScreen(
                         onStatus = { vm.updateReadingStatus(book.documentId, it) },
                     )
                 }
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                items(sorted, key = { it.documentId }) { book ->
+                    BookListRow(
+                        book = book,
+                        thumbnail = vm.library.thumbnail(book.documentId),
+                        onClick = { onOpenBook(book.documentId) },
+                        onEditTitle = { onEditTitle(book) },
+                        onDelete = { onDeleteBook(book) },
+                        onCollections = { onManageCollections(book) },
+                        onStatus = { vm.updateReadingStatus(book.documentId, it) },
+                    )
+                    HorizontalDivider(color = skin.line.copy(alpha = 0.4f), thickness = 1.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterMenu(vm: AppViewModel) {
+    val skin = LocalRetainColors.current
+    var expanded by remember { mutableStateOf(false) }
+    val label = when (vm.statusFilter) {
+        "unread" -> "未读"
+        "reading" -> "在读"
+        "done" -> "读完"
+        else -> "筛选"
+    }
+    Box {
+        ToolbarButton(RetainIcons.Filter, label, active = vm.statusFilter != null) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = skin.paper) {
+            listOf(null to "全部", "unread" to "未读", "reading" to "在读", "done" to "读完").forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text, fontSize = 13.sp) },
+                    trailingIcon = if (vm.statusFilter == value) {
+                        { Icon(RetainIcons.Check, null, Modifier.size(14.dp), tint = skin.accent) }
+                    } else null,
+                    onClick = { vm.updateStatusFilter(value); expanded = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SortMenu(sortMode: String, onChange: (String) -> Unit) {
+    val skin = LocalRetainColors.current
+    var expanded by remember { mutableStateOf(false) }
+    val options = listOf("updated" to "最近更新", "created" to "最近上传", "opened" to "最近阅读", "title" to "标题")
+    Box {
+        ToolbarButton(RetainIcons.Sort, options.first { it.first == sortMode }.second) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = skin.paper) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text, fontSize = 13.sp) },
+                    trailingIcon = if (sortMode == value) {
+                        { Icon(RetainIcons.Check, null, Modifier.size(14.dp), tint = skin.accent) }
+                    } else null,
+                    onClick = { onChange(value); expanded = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolbarButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
+    val skin = LocalRetainColors.current
+    Row(
+        Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(skin.btnRadius))
+            .background(if (active) skin.selection else Color.Transparent, RoundedCornerShape(skin.btnRadius))
+            .then(if (active) Modifier else Modifier.border(1.dp, skin.line, RoundedCornerShape(skin.btnRadius)))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, null, Modifier.size(14.dp), tint = skin.ink.copy(alpha = 0.7f))
+        Text(label, fontSize = 12.sp, color = skin.ink.copy(alpha = 0.9f))
+    }
+}
+
+@Composable
+private fun ViewToggle(viewMode: String, onChange: (String) -> Unit) {
+    val skin = LocalRetainColors.current
+    Row(
+        Modifier
+            .height(32.dp)
+            .background(skin.selection.copy(alpha = 0.5f), RoundedCornerShape(skin.btnRadius))
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        listOf("grid" to RetainIcons.Grid, "list" to RetainIcons.List).forEach { (mode, icon) ->
+            val selected = viewMode == mode
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .shadow(if (selected) 1.dp else 0.dp, RoundedCornerShape(skin.btnRadius))
+                    .background(if (selected) skin.paper else Color.Transparent, RoundedCornerShape(skin.btnRadius))
+                    .clickable { onChange(mode) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, if (mode == "grid") "网格视图" else "列表视图", Modifier.size(14.dp), tint = if (selected) skin.ink else skin.muted.copy(alpha = 0.6f))
             }
         }
     }
@@ -132,103 +283,172 @@ private fun BookCard(
     onCollections: () -> Unit,
     onStatus: (String) -> Unit,
 ) {
+    val skin = LocalRetainColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     var menu by remember { mutableStateOf(false) }
-    Card(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+    Column(
+        Modifier.scale(if (pressed) 0.99f else 1f).clickable(interaction, indication = null, onClick = onClick),
     ) {
-        Column {
-            Box(
-                Modifier.fillMaxWidth().aspectRatio(0.75f)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                if (thumbnail != null) {
-                    AsyncImage(
-                        model = thumbnail,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Column(
-                        Modifier.fillMaxSize().padding(14.dp),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(Icons.Default.Book, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            book.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 5,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (book.hasTranslation) {
-                    Row(
-                        Modifier.align(Alignment.TopStart).padding(8.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.9f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.Translate, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("译文", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimary)
-                    }
-                }
-                if (book.readingStatus == "done") {
-                    Icon(
-                        Icons.Default.CheckCircle, null,
-                        Modifier.align(Alignment.TopEnd).padding(8.dp).size(20.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+        // 封面:3:4、16dp 圆角、轻阴影(BookCard aspect-[3/4] rounded-2xl)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.75f)
+                .shadow(6.dp, RoundedCornerShape(16.dp), ambientColor = skin.ink.copy(alpha = 0.07f), spotColor = skin.ink.copy(alpha = 0.07f))
+                .clip(RoundedCornerShape(16.dp))
+                .background(skin.paper),
+        ) {
+            if (thumbnail != null) {
+                AsyncImage(
+                    model = thumbnail,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().background(skin.readerPage),
+                )
+            } else {
+                Column(
+                    Modifier.fillMaxSize().background(skin.selection.copy(alpha = 0.5f)),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(RetainIcons.File, null, Modifier.size(34.dp), tint = skin.muted.copy(alpha = 0.5f))
+                    Spacer(Modifier.height(6.dp))
+                    Text("PDF", fontSize = 10.sp, color = skin.muted.copy(alpha = 0.6f))
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        book.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        buildString {
-                            append("${book.pageCount} 页")
-                            when (book.jobStatus) {
-                                "running", "queued" -> append(" · 翻译中")
-                                "failed" -> append(" · 翻译失败")
-                            }
-                            when (book.readingStatus) {
-                                "reading" -> append(" · 在读")
-                                "done" -> append(" · 读完")
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        maxLines = 1,
-                    )
+            if (isProcessing(book)) {
+                Box(Modifier.fillMaxSize().background(skin.paper.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp, color = skin.accent)
                 }
-                Box {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Default.MoreVert, "更多")
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onEditTitle() })
-                        DropdownMenuItem(text = { Text("加入/移出合集") }, onClick = { menu = false; onCollections() })
-                        DropdownMenuItem(text = { Text("标为未读") }, onClick = { menu = false; onStatus("unread") })
-                        DropdownMenuItem(text = { Text("标为在读") }, onClick = { menu = false; onStatus("reading") })
-                        DropdownMenuItem(text = { Text("标为读完") }, onClick = { menu = false; onStatus("done") })
-                        DropdownMenuItem(text = { Text("删除") }, onClick = { menu = false; onDelete() })
-                    }
+            } else {
+                badgeFor(book)?.let { (label, icon, kind) ->
+                    StatusBadge(label, icon, kind, Modifier.align(Alignment.TopEnd).padding(8.dp))
+                }
+            }
+            // 阅读状态点:读完 = ok 圆点(不抢徽标位)
+            if (book.readingStatus == "done") {
+                Box(
+                    Modifier.align(Alignment.TopStart).padding(8.dp).size(18.dp)
+                        .background(skin.ok, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(RetainIcons.Check, "读完", Modifier.size(11.dp), tint = skin.paper)
+                }
+            }
+            // 更多菜单钮:右下角,轻纸面
+            Box(Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
+                Box(
+                    Modifier.size(26.dp)
+                        .background(skin.paper.copy(alpha = 0.9f), CircleShape)
+                        .border(1.dp, skin.line.copy(alpha = 0.6f), CircleShape)
+                        .clickable { menu = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(RetainIcons.More, "更多", Modifier.size(14.dp), tint = skin.ink)
+                }
+                BookMenu(menu, { menu = false }, onEditTitle, onCollections, onStatus, onDelete)
+            }
+        }
+        // 标题两行 + 「N 页 · 日期」(BookCard mt-2)
+        Column(Modifier.padding(top = 8.dp)) {
+            Text(
+                book.title,
+                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, lineHeight = 16.sp,
+                color = skin.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                buildString {
+                    append("${book.pageCount} 页 · ${formatCardDate(book.updatedAt)}")
+                    if (book.readingStatus == "reading") append(" · 在读")
+                },
+                fontSize = 10.sp, color = skin.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BookListRow(
+    book: BookRow,
+    thumbnail: java.io.File?,
+    onClick: () -> Unit,
+    onEditTitle: () -> Unit,
+    onDelete: () -> Unit,
+    onCollections: () -> Unit,
+    onStatus: (String) -> Unit,
+) {
+    val skin = LocalRetainColors.current
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.width(44.dp).aspectRatio(0.75f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(skin.selection.copy(alpha = 0.5f)),
+        ) {
+            if (thumbnail != null) {
+                AsyncImage(model = thumbnail, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(RetainIcons.File, null, Modifier.size(18.dp), tint = skin.muted.copy(alpha = 0.5f))
                 }
             }
         }
+        Column(Modifier.weight(1f)) {
+            Text(book.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = skin.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                buildString {
+                    append("${book.pageCount} 页 · ${formatCardDate(book.updatedAt)}")
+                    if (book.hasTranslation) append(" · 已翻译")
+                    if (book.readingStatus == "reading") append(" · 在读")
+                    if (book.readingStatus == "done") append(" · 读完")
+                },
+                fontSize = 11.sp, color = skin.muted, maxLines = 1,
+            )
+        }
+        if (isProcessing(book)) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = skin.accent)
+        } else {
+            badgeFor(book)?.let { (label, icon, kind) -> StatusBadge(label, icon, kind) }
+        }
+        Box {
+            Box(
+                Modifier.size(30.dp).clip(CircleShape).clickable { menu = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(RetainIcons.More, "更多", Modifier.size(16.dp), tint = skin.muted)
+            }
+            BookMenu(menu, { menu = false }, onEditTitle, onCollections, onStatus, onDelete)
+        }
+    }
+}
+
+@Composable
+private fun BookMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onEditTitle: () -> Unit,
+    onCollections: () -> Unit,
+    onStatus: (String) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val skin = LocalRetainColors.current
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = skin.paper) {
+        DropdownMenuItem(text = { Text("重命名", fontSize = 13.sp) }, onClick = { onDismiss(); onEditTitle() })
+        DropdownMenuItem(text = { Text("加入/移出合集", fontSize = 13.sp) }, onClick = { onDismiss(); onCollections() })
+        DropdownMenuItem(text = { Text("标为未读", fontSize = 13.sp) }, onClick = { onDismiss(); onStatus("unread") })
+        DropdownMenuItem(text = { Text("标为在读", fontSize = 13.sp) }, onClick = { onDismiss(); onStatus("reading") })
+        DropdownMenuItem(text = { Text("标为读完", fontSize = 13.sp) }, onClick = { onDismiss(); onStatus("done") })
+        HorizontalDivider(color = skin.line.copy(alpha = 0.5f))
+        DropdownMenuItem(
+            text = { Text("删除", fontSize = 13.sp, color = skin.danger) },
+            onClick = { onDismiss(); onDelete() },
+        )
     }
 }

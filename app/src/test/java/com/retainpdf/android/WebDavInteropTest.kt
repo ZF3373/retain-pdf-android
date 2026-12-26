@@ -63,24 +63,24 @@ class WebDavInteropTest {
         val got = engine.runCycle()
         assertEquals(3, got.applied)
         assertEquals(0, got.pending)
-        assertEquals("Book", tablet.text("SELECT title FROM documents WHERE document_id = ?", doc))
+        assertEquals("Book", tablet.text("SELECT title FROM item_references WHERE item_id = ?", doc))
         assertEquals(
             "%PDF translated",
             File(tablet.root, "jobs/$job/rendered/book-translated.pdf").readText(),
         )
 
         // 平板改阅读状态,电脑版经 WebDAV 收到。
-        tablet.exec("UPDATE documents SET reading_status = 'done' WHERE document_id = ?", doc)
+        tablet.exec("UPDATE item_files SET reading_status = 'done' WHERE file_id = ?", doc)
         engine.runCycle()
         rustSync("pc")
         val dump = JSONObject(rust("dump", File(base, "pc").absolutePath))
-        assertEquals("done", dump.getJSONArray("documents").getJSONObject(0).getString("reading_status"))
+        assertEquals("done", dump.getJSONArray("item_files").getJSONObject(0).getString("reading_status"))
 
         // 电脑版删书,平板经 WebDAV 收到删除。
         rust("delete-doc", File(base, "pc").absolutePath, doc)
         rustSync("pc")
         engine.runCycle()
-        assertEquals(0, tablet.count("SELECT COUNT(*) FROM documents").toInt())
+        assertEquals(0, tablet.count("SELECT COUNT(*) FROM library_items").toInt())
     }
 
     @Test

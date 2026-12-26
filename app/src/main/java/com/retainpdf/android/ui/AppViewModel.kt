@@ -171,9 +171,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addFavorite(documentId: String, jobId: String, pageIdx: Int, quote: String, translated: String) {
+    fun addFavorite(documentId: String, pageIdx: Int, quote: String, note: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            library.addFavorite(documentId, jobId, pageIdx, quote, translated)
+            library.addFavorite(documentId, pageIdx, quote, note)
             reload()
             _toast.value = "已收藏第 ${pageIdx + 1} 页的选段"
         }

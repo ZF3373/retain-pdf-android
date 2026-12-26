@@ -3,6 +3,7 @@ package com.retainpdf.android.data.db
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteConstraintException
+import com.retainpdf.android.core.db.ConstraintException
 import com.retainpdf.android.core.db.ForeignKeyException
 import com.retainpdf.android.core.db.Sql
 import com.retainpdf.android.core.db.SqlResult
@@ -31,7 +32,7 @@ class AndroidSql(private val db: SQLiteDatabase) : Sql {
                 if (e.message?.contains("FOREIGN KEY") == true) {
                     throw ForeignKeyException(e.message ?: "foreign key")
                 }
-                throw e
+                throw ConstraintException(e.message ?: "constraint")
             }
         }
     }

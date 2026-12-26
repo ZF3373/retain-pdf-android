@@ -1,5 +1,6 @@
 package com.retainpdf.android
 
+import com.retainpdf.android.core.db.ConstraintException
 import com.retainpdf.android.core.db.ForeignKeyException
 import com.retainpdf.android.core.db.Sql
 import com.retainpdf.android.core.db.SqlResult
@@ -49,8 +50,11 @@ class JdbcSql(private val connection: Connection) : Sql {
                 connection.commit()
             } catch (e: SQLException) {
                 runCatching { connection.rollback() }
-                if (e.message?.contains("FOREIGN KEY") == true || e.errorCode == 19) {
+                if (e.message?.contains("FOREIGN KEY") == true) {
                     throw ForeignKeyException(e.message ?: "foreign key")
+                }
+                if (e.errorCode == 19 || e.sqlState == "23000") {
+                    throw ConstraintException(e.message ?: "constraint")
                 }
                 throw e
             }

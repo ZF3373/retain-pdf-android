@@ -4,6 +4,8 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -12,7 +14,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Rust 原版引擎 ↔ Kotlin 移植引擎互通:
+ * Rust 原版引擎(上游最新源码,格式 8)↔ Kotlin 移植引擎互通:
  * 一台「电脑版」(编译自仓库源码的 interop-check)与一台「安卓版」(本仓库 Kotlin 引擎)
  * 通过同一个同步文件夹交换书库,双向验证合并结果。
  */
@@ -70,8 +72,11 @@ class InteropTest {
         val got = tablet.sync()
         assertEquals(3, got.applied)
         assertEquals(0, got.pending)
-        assertEquals("Book", tablet.text("SELECT title FROM documents WHERE document_id = ?", doc))
-        assertNull2(tablet.text("SELECT CAST(pid AS TEXT) FROM jobs WHERE job_id = ?", job))
+        assertEquals("Book", tablet.text("SELECT title FROM item_references WHERE item_id = ?", doc))
+        assertEquals("Author A", tablet.text("SELECT literal FROM item_creators WHERE item_id = ?", doc))
+        assertEquals("succeeded", tablet.text("SELECT status FROM jobs WHERE job_id = ?", job))
+        assertEquals(1, tablet.count("SELECT COUNT(*) FROM job_stage_history WHERE job_id = ?", job).toInt())
+        assertNull(tablet.text("SELECT CAST(pid AS TEXT) FROM jobs WHERE job_id = ?", job))
         val command = tablet.text("SELECT command_json FROM jobs WHERE job_id = ?", job)!!
         assertTrue(command.contains("${tablet.root.absolutePath}/jobs/$job/specs"))
         assertFalse(command.contains(rustRoot("pc").canonicalPath))
@@ -92,6 +97,9 @@ class InteropTest {
             "jobs/$job/rendered/typst/cache/scratch.bin",
             "jobs/$job/artifacts/render_prewarm/prewarm.json",
             "jobs/$job/artifacts/$job-layout.docx",
+            "jobs/$job/phone/pages/page-001.png",
+            "documents/$doc/merged/joined.pdf",
+            "documents/$doc/pages/page-001.png",
         )) {
             assertFalse(path, File(tablet.root, path).exists())
         }
@@ -110,13 +118,16 @@ class InteropTest {
         assertEquals(3, got.getInt("applied"))
         assertEquals(0, got.getInt("pending"))
         val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
-        val documents = dump.getJSONArray("documents")
-        assertEquals(1, documents.length())
-        assertEquals("Book", documents.getJSONObject(0).getString("title"))
+        val references = dump.getJSONArray("item_references")
+        assertEquals(1, references.length())
+        assertEquals("Book", references.getJSONObject(0).getString("title"))
+        assertEquals("succeeded", dump.getJSONArray("jobs").getJSONObject(0).getString("status"))
+        assertEquals(1, dump.getJSONArray("job_stage_history").length())
         assertTrue(
             File(rustRoot("pc"), "jobs/$job/rendered/book-translated.pdf").readText() == "%PDF translated",
         )
         assertFalse(File(rustRoot("pc"), "jobs/$job/rendered/typst/cache/scratch.bin").exists())
+        assertFalse(File(rustRoot("pc"), "documents/$doc/merged/joined.pdf").exists())
         // 电脑版收到的内容不会再发回来。
         assertEquals(0, rustSync("pc").getInt("exported"))
     }
@@ -131,23 +142,22 @@ class InteropTest {
         // 电脑版改标题,安卓版改阅读状态:两边都保留。
         rust("edit-title", rustRoot("pc").absolutePath, doc, "Quantum Chemistry")
         Thread.sleep(5)
-        tablet.exec("UPDATE documents SET reading_status = 'reading' WHERE document_id = ?", doc)
+        tablet.exec("UPDATE item_files SET reading_status = 'reading' WHERE file_id = ?", doc)
         rustSync("pc")
         tablet.sync()
         rustSync("pc")
-        assertEquals("Quantum Chemistry", tablet.text("SELECT title FROM documents WHERE document_id = ?", doc))
-        assertEquals("reading", tablet.text("SELECT reading_status FROM documents WHERE document_id = ?", doc))
+        assertEquals("Quantum Chemistry", tablet.text("SELECT title FROM item_references WHERE item_id = ?", doc))
+        assertEquals("reading", tablet.text("SELECT reading_status FROM item_files WHERE file_id = ?", doc))
         val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
-        val row = dump.getJSONArray("documents").getJSONObject(0)
-        assertEquals("Quantum Chemistry", row.getString("title"))
-        assertEquals("reading", row.getString("reading_status"))
+        assertEquals("Quantum Chemistry", dump.getJSONArray("item_references").getJSONObject(0).getString("title"))
+        assertEquals("reading", dump.getJSONArray("item_files").getJSONObject(0).getString("reading_status"))
         // 同一字段后改的为准:安卓版改标题(更晚),电脑版收。
         Thread.sleep(5)
-        tablet.exec("UPDATE documents SET title = 'Tablet Title' WHERE document_id = ?", doc)
+        tablet.exec("UPDATE item_references SET title = 'Tablet Title' WHERE item_id = ?", doc)
         tablet.sync()
         rustSync("pc")
         val dump2 = JSONObject(rust("dump", rustRoot("pc").absolutePath))
-        assertEquals("Tablet Title", dump2.getJSONArray("documents").getJSONObject(0).getString("title"))
+        assertEquals("Tablet Title", dump2.getJSONArray("item_references").getJSONObject(0).getString("title"))
     }
 
     @Test
@@ -160,7 +170,7 @@ class InteropTest {
         rust("delete-doc", rustRoot("pc").absolutePath, doc)
         rustSync("pc")
         tablet.sync()
-        assertEquals(0, tablet.count("SELECT COUNT(*) FROM documents").toInt())
+        assertEquals(0, tablet.count("SELECT COUNT(*) FROM library_items").toInt())
         assertEquals(0, tablet.count("SELECT COUNT(*) FROM jobs").toInt())
         assertFalse(File(tablet.root, "jobs/$job").exists())
         assertFalse(File(tablet.root, "documents/$doc").exists())
@@ -173,21 +183,18 @@ class InteropTest {
         rustSync("pc")
         val tablet = kt("tablet")
         tablet.sync()
-        tablet.exec("DELETE FROM favorites WHERE job_id = ?", job)
         tablet.exec("DELETE FROM jobs WHERE job_id = ?", job)
-        tablet.exec("DELETE FROM documents WHERE document_id = ?", doc)
+        tablet.exec("DELETE FROM library_items WHERE item_id = ?", doc)
         tablet.sync()
         rustSync("pc")
         val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
-        assertEquals(0, dump.getJSONArray("documents").length())
+        assertEquals(0, dump.getJSONArray("library_items").length())
         assertEquals(0, dump.getJSONArray("jobs").length())
     }
 
     @Test
     fun androidEditAfterRustDeleteRevives() {
-        rust("init", rustRoot("pc").absolutePath)
         val collection = "col-1"
-        // 直接用 SQL 建合集:电脑版引擎发出去。
         val pcRoot = rustRoot("pc")
         rust("init", pcRoot.absolutePath)
         java.sql.DriverManager.getConnection("jdbc:sqlite:${File(pcRoot, "db/jobs.db").absolutePath}").use { conn ->
@@ -227,23 +234,22 @@ class InteropTest {
         tablet.addBook(doc, job, upload, "succeeded")
         eager.runCycle()
         for (index in 1..8) {
-            tablet.exec("UPDATE documents SET title = 'Title $index' WHERE document_id = ?", doc)
+            tablet.exec("UPDATE item_references SET title = 'Title $index' WHERE item_id = ?", doc)
             eager.runCycle()
         }
         val got = rustSync("pc")
         assertTrue("applied=${got.getInt("applied")} pending=${got.getInt("pending")}", got.getInt("pending") == 0)
         val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
-        assertEquals("Title 8", dump.getJSONArray("documents").getJSONObject(0).getString("title"))
+        assertEquals("Title 8", dump.getJSONArray("item_references").getJSONObject(0).getString("title"))
         // 反向:电脑版整理,安卓版读。
         val pcEagerRoot = rustRoot("pc")
         for (index in 9..16) {
             rust("edit-title", pcEagerRoot.absolutePath, doc, "Title $index")
             rustSyncEager("pc")
         }
-        // 默认策略下整理状态十分钟才重读一次;这里用「每轮重读」的引擎(与电脑版 watchful 一致)。
         val gotTablet = tablet.watchfulEngine(folder).runCycle()
         assertEquals(0, gotTablet.pending)
-        assertEquals("Title 16", tablet.text("SELECT title FROM documents WHERE document_id = ?", doc))
+        assertEquals("Title 16", tablet.text("SELECT title FROM item_references WHERE item_id = ?", doc))
     }
 
     @Test
@@ -261,7 +267,83 @@ class InteropTest {
         assertEquals("Terms v2", dump.getJSONArray("glossaries").getJSONObject(0).getString("name"))
     }
 
-    private fun assertNull2(value: String?) {
-        assertTrue("expected null, got $value", value == null)
+    @Test
+    fun rustNotesHighlightsTagsArriveOnAndroid() {
+        rust("init", rustRoot("pc").absolutePath)
+        rust("add-book", rustRoot("pc").absolutePath, doc, job, upload, "succeeded")
+        rust("add-note", rustRoot("pc").absolutePath, "note-1", doc, "a note from the pc", "2")
+        rust("add-highlight", rustRoot("pc").absolutePath, "hl-1", doc)
+        rust("add-tag", rustRoot("pc").absolutePath, "tag-1", "important", doc)
+        rustSync("pc")
+        val tablet = kt("tablet")
+        val got = tablet.sync()
+        assertEquals(0, got.pending)
+        assertEquals("a note from the pc", tablet.text("SELECT body FROM item_notes WHERE item_id = 'note-1'"))
+        assertEquals("highlighted words", tablet.text("SELECT quote_exact FROM item_annotations WHERE item_id = 'hl-1'"))
+        assertEquals("important", tablet.text("SELECT name FROM tags WHERE tag_id = 'tag-1'"))
+        assertEquals(1, tablet.count("SELECT COUNT(*) FROM item_tags WHERE item_id = ? AND tag_id = 'tag-1'", doc).toInt())
+        // 安卓改笔记正文,电脑版收。
+        tablet.exec("UPDATE item_notes SET body = 'edited on tablet' WHERE item_id = 'note-1'")
+        tablet.sync()
+        rustSync("pc")
+        val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
+        assertEquals("edited on tablet", dump.getJSONArray("item_notes").getJSONObject(0).getString("body"))
+        // 电脑版把笔记放进回收站,安卓版跟着进回收站。
+        rust("trash-note", rustRoot("pc").absolutePath, "note-1")
+        rustSync("pc")
+        tablet.sync()
+        assertNotNull(tablet.text("SELECT deleted_at FROM library_items WHERE item_id = 'note-1'"))
+    }
+
+    @Test
+    fun androidNotesAndConversationsArriveOnRust() {
+        rust("init", rustRoot("pc").absolutePath)
+        rust("add-book", rustRoot("pc").absolutePath, doc, job, upload, "succeeded")
+        rustSync("pc")
+        val tablet = kt("tablet")
+        tablet.sync()
+        tablet.addNote("note-t1", doc, "tablet note", page = 1)
+        tablet.addConversation("conv-main-t", doc)
+        tablet.addMessage("mt1", "conv-main-t", 1, "user", "question from tablet", "0001")
+        tablet.addMemory("mem-t1", doc, "tablet memory")
+        tablet.sync()
+        val got = rustSync("pc")
+        assertEquals(0, got.getInt("pending"))
+        val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
+        assertEquals("tablet note", dump.getJSONArray("item_notes").getJSONObject(0).getString("body"))
+        assertEquals("question from tablet", dump.getJSONArray("ask_conversation_messages").getJSONObject(0).getString("text"))
+        assertEquals("tablet memory", dump.getJSONArray("ask_memories").getJSONObject(0).getString("text"))
+        assertEquals("open", dump.getJSONArray("ask_conversations").getJSONObject(0).getString("status"))
+        // 电脑版接着聊,安卓版收到新消息。
+        rust("add-message", rustRoot("pc").absolutePath, "mp2", "conv-main-t", "2", "assistant", "answer from pc", "0002")
+        rustSync("pc")
+        tablet.sync()
+        assertEquals(2, tablet.count("SELECT COUNT(*) FROM ask_conversation_messages").toInt())
+        assertEquals("answer from pc", tablet.text("SELECT text FROM ask_conversation_messages WHERE message_id = 'mp2'"))
+    }
+
+    @Test
+    fun concurrentNoteEditsAcrossEnginesKeepBothBodies() {
+        rust("init", rustRoot("pc").absolutePath)
+        rust("add-book", rustRoot("pc").absolutePath, doc, job, upload, "succeeded")
+        rust("add-note", rustRoot("pc").absolutePath, "note-1", doc, "original body", "1")
+        rustSync("pc")
+        val tablet = kt("tablet")
+        tablet.sync()
+        rust("edit-note", rustRoot("pc").absolutePath, "note-1", "edit from pc")
+        Thread.sleep(5)
+        tablet.exec("UPDATE item_notes SET body = 'edit from tablet' WHERE item_id = 'note-1'")
+        rustSync("pc")
+        tablet.sync()
+        rustSync("pc")
+        tablet.sync()
+        assertEquals(2, tablet.count("SELECT COUNT(*) FROM item_notes").toInt())
+        assertEquals("edit from tablet", tablet.text("SELECT body FROM item_notes WHERE item_id = 'note-1'"))
+        val copy = tablet.text("SELECT body FROM item_notes WHERE item_id <> 'note-1'")!!
+        assertTrue(copy.contains("edit from pc"))
+        val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
+        assertEquals(2, dump.getJSONArray("item_notes").length())
+        assertEquals("edit from tablet", dump.getJSONArray("item_notes").getJSONObject(0).getString("body"))
+        assertTrue(dump.getJSONArray("item_notes").getJSONObject(1).getString("body").contains("edit from pc"))
     }
 }

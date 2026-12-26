@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,12 +83,13 @@ fun PdfPane(
             holder = null
         }
     }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
+    val skin = LocalRetainColors.current
+    Box(modifier.background(skin.bg)) {
         val current = holder
         when {
-            file == null -> Text(emptyText, Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.outline)
-            error != null -> Text("打开失败: $error", Modifier.align(Alignment.Center).padding(16.dp), color = MaterialTheme.colorScheme.error)
-            current == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+            file == null -> Text(emptyText, Modifier.align(Alignment.Center), color = skin.muted)
+            error != null -> Text("打开失败: $error", Modifier.align(Alignment.Center).padding(16.dp), color = skin.danger)
+            current == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = skin.accent)
             else -> {
                 HorizontalPager(
                     state = pagerState,
@@ -132,7 +134,7 @@ private fun PdfPage(holder: PdfDocumentHolder, pageIndex: Int, modifier: Modifie
     ) {
         val image = bitmap
         if (image == null) {
-            CircularProgressIndicator()
+            CircularProgressIndicator(color = LocalRetainColors.current.accent)
         } else {
             Image(
                 bitmap = image.asImageBitmap(),
@@ -140,7 +142,9 @@ private fun PdfPage(holder: PdfDocumentHolder, pageIndex: Int, modifier: Modifie
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(4.dp)
+                    .padding(8.dp)
+                    .shadow(4.dp, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                    .background(LocalRetainColors.current.readerPage)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale

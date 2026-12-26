@@ -4,6 +4,7 @@ import com.retainpdf.android.core.sync.SyncFiles
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -11,7 +12,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
-/** 两台 Kotlin 设备通过普通目录同步(对照电脑版 sync/tests.rs 的场景)。 */
+/** 两台 Kotlin 设备通过普通目录同步(对照电脑版 sync/tests.rs、reading_tests.rs 的场景,格式 8)。 */
 class SyncKotlinTest {
     private lateinit var base: File
     private lateinit var folder: File
@@ -45,14 +46,17 @@ class SyncKotlinTest {
         val sent = a.sync()
         assertEquals(3, sent.exported)
         assertTrue(File(folder, "format.json").isFile)
+        assertEquals(8, org.json.JSONObject(File(folder, "format.json").readText()).getInt("version"))
 
         val got = b.sync()
         assertEquals(3, got.applied)
         assertEquals(0, got.pending)
-        assertEquals("Book", b.text("SELECT title FROM documents WHERE document_id = ?", doc))
-        assertEquals(1, b.count("SELECT COUNT(*) FROM document_title_state").toInt())
+        assertEquals("Book", b.text("SELECT title FROM item_references WHERE item_id = ?", doc))
+        assertEquals("user", b.text("SELECT title_source FROM item_references WHERE item_id = ?", doc))
+        assertEquals("Author A", b.text("SELECT literal FROM item_creators WHERE item_id = ?", doc))
         assertEquals(1, b.count("SELECT COUNT(*) FROM pipeline_units").toInt())
         assertEquals(4, b.count("SELECT COUNT(*) FROM job_artifact_entries").toInt())
+        assertEquals(1, b.count("SELECT COUNT(*) FROM job_stage_history").toInt())
         assertNull(b.text("SELECT CAST(pid AS TEXT) FROM jobs WHERE job_id = ?", job))
         val command = b.text("SELECT command_json FROM jobs WHERE job_id = ?", job)!!
         assertTrue(command.contains("${b.root.absolutePath}/jobs/$job/specs"))
@@ -73,6 +77,9 @@ class SyncKotlinTest {
             "jobs/$job/rendered/typst/cache/scratch.bin",
             "jobs/$job/artifacts/render_prewarm/prewarm.json",
             "jobs/$job/artifacts/$job-layout.docx",
+            "jobs/$job/phone/pages/page-001.png",
+            "documents/$doc/merged/joined.pdf",
+            "documents/$doc/pages/page-001.png",
         )) {
             assertFalse(path, File(b.root, path).exists())
         }
@@ -90,15 +97,15 @@ class SyncKotlinTest {
         a.addBook(doc, job, upload, "succeeded")
         a.sync()
         b.sync()
-        a.exec("UPDATE documents SET title = 'Quantum Chemistry' WHERE document_id = ?", doc)
+        a.exec("UPDATE item_references SET title = 'Quantum Chemistry' WHERE item_id = ?", doc)
         Thread.sleep(5)
-        b.exec("UPDATE documents SET reading_status = 'reading' WHERE document_id = ?", doc)
+        b.exec("UPDATE item_files SET reading_status = 'reading' WHERE file_id = ?", doc)
         a.sync()
         b.sync()
         a.sync()
         for (d in listOf(a, b)) {
-            assertEquals("Quantum Chemistry", d.text("SELECT title FROM documents WHERE document_id = ?", doc))
-            assertEquals("reading", d.text("SELECT reading_status FROM documents WHERE document_id = ?", doc))
+            assertEquals("Quantum Chemistry", d.text("SELECT title FROM item_references WHERE item_id = ?", doc))
+            assertEquals("reading", d.text("SELECT reading_status FROM item_files WHERE file_id = ?", doc))
         }
     }
 
@@ -109,15 +116,15 @@ class SyncKotlinTest {
         a.addBook(doc, job, upload, "succeeded")
         a.sync()
         b.sync()
-        a.exec("UPDATE documents SET title = 'First' WHERE document_id = ?", doc)
+        a.exec("UPDATE item_references SET title = 'First' WHERE item_id = ?", doc)
         a.sync()
         b.sync()
         Thread.sleep(5)
-        b.exec("UPDATE documents SET title = 'Second' WHERE document_id = ?", doc)
+        b.exec("UPDATE item_references SET title = 'Second' WHERE item_id = ?", doc)
         b.sync()
         a.sync()
-        assertEquals("Second", a.text("SELECT title FROM documents WHERE document_id = ?", doc))
-        assertEquals("Second", b.text("SELECT title FROM documents WHERE document_id = ?", doc))
+        assertEquals("Second", a.text("SELECT title FROM item_references WHERE item_id = ?", doc))
+        assertEquals("Second", b.text("SELECT title FROM item_references WHERE item_id = ?", doc))
     }
 
     @Test
@@ -127,16 +134,15 @@ class SyncKotlinTest {
         a.addBook(doc, job, upload, "succeeded")
         a.sync()
         b.sync()
-        a.exec("DELETE FROM favorites WHERE job_id = ?", job)
         a.exec("DELETE FROM jobs WHERE job_id = ?", job)
-        a.exec("DELETE FROM documents WHERE document_id = ?", doc)
+        a.exec("DELETE FROM library_items WHERE item_id = ?", doc)
         a.sync()
         b.sync()
-        assertEquals(0, b.count("SELECT COUNT(*) FROM documents").toInt())
+        assertEquals(0, b.count("SELECT COUNT(*) FROM library_items").toInt())
+        assertEquals(0, b.count("SELECT COUNT(*) FROM item_files").toInt())
         assertEquals(0, b.count("SELECT COUNT(*) FROM jobs").toInt())
         assertFalse(File(b.root, "jobs/$job").exists())
-        // 旧的改动不会让实体复活。
-        b.exec("UPDATE documents SET title = 'x' WHERE document_id = ?", doc)
+        assertFalse(File(b.root, "documents/$doc").exists())
         val again = b.sync()
         assertEquals(0, again.applied)
     }
@@ -151,37 +157,185 @@ class SyncKotlinTest {
         assertEquals(2, sent.exported)
         b.sync()
         assertEquals(0, b.count("SELECT COUNT(*) FROM jobs").toInt())
-        a.exec("UPDATE jobs SET status_json = '\"succeeded\"' WHERE job_id = ?", job)
+        a.exec("UPDATE jobs SET status = 'succeeded' WHERE job_id = ?", job)
         a.sync()
         b.sync()
         assertEquals(1, b.count("SELECT COUNT(*) FROM jobs").toInt())
+        assertEquals("succeeded", b.text("SELECT status FROM jobs WHERE job_id = ?", job))
     }
 
     @Test
-    fun favoriteWaitsForItsJobFromAnotherDevice() {
+    fun noteWaitsForItsBookFromAnotherDevice() {
         val a = device("a")
         val b = device("b")
         val c = device("c")
         a.addBook(doc, job, upload, "succeeded")
         a.sync()
         c.sync()
-        // c 收藏了 a 的任务;b 先读到 c 的收藏、后读到 a 的任务。
-        c.exec(
-            "INSERT INTO favorites(favorite_id, document_id, job_id, page_idx, block_id, kind, quote_text, created_at, updated_at) VALUES('f1', ?, ?, 0, 'b1', 'sentence', 'quote', 't', 't')",
-            doc, job,
-        )
+        // c 记了笔记;b 先读到 c 的笔记、后读到 a 的书。
+        c.addNote("note-1", doc, "interesting paragraph")
         c.sync()
         val aDir = File(folder, "devices/${a.db.stateGet("device_id")}")
         val hidden = File(base, "a-hidden")
         assertTrue(aDir.renameTo(hidden))
         val first = b.sync()
         assertEquals(1, first.pending)
-        assertEquals(0, b.count("SELECT COUNT(*) FROM favorites").toInt())
+        assertEquals(0, b.count("SELECT COUNT(*) FROM item_notes").toInt())
         assertTrue(hidden.renameTo(aDir))
         val second = b.sync()
         assertEquals(0, second.pending)
-        assertEquals(1, b.count("SELECT COUNT(*) FROM favorites").toInt())
-        assertEquals("quote", b.text("SELECT quote_text FROM favorites WHERE favorite_id = 'f1'"))
+        assertEquals(1, b.count("SELECT COUNT(*) FROM item_notes").toInt())
+        assertEquals("interesting paragraph", b.text("SELECT body FROM item_notes WHERE item_id = 'note-1'"))
+        assertEquals("note", b.text("SELECT item_type FROM library_items WHERE item_id = 'note-1'"))
+    }
+
+    @Test
+    fun noteAndHighlightAndTagsSync() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.addNote("note-1", doc, "body text", page = 2)
+        a.addHighlight("hl-1", doc)
+        a.exec(
+            "INSERT INTO tags(tag_id, name, color, created_at, updated_at) VALUES('tag-1', 'to-read', '#ff8800', 't', 't')",
+        )
+        a.exec("INSERT INTO item_tags(item_id, tag_id, added_at) VALUES(?, 'tag-1', 't')", doc)
+        a.sync()
+        b.sync()
+        assertEquals("body text", b.text("SELECT body FROM item_notes WHERE item_id = 'note-1'"))
+        assertEquals(2, (b.text("SELECT page FROM item_notes WHERE item_id = 'note-1'"))!!.toInt())
+        assertEquals("highlighted words", b.text("SELECT quote_exact FROM item_annotations WHERE item_id = 'hl-1'"))
+        assertEquals("to-read", b.text("SELECT name FROM tags WHERE tag_id = 'tag-1'"))
+        assertEquals(1, b.count("SELECT COUNT(*) FROM item_tags WHERE item_id = ?", doc).toInt())
+        // 书在书架查询里不混入笔记、高亮。
+        assertEquals(1, b.count("SELECT COUNT(*) FROM library_items WHERE item_type NOT IN ('note','annotation')").toInt())
+        assertEquals(0, b.sync().exported)
+    }
+
+    @Test
+    fun trashedNoteSyncsAndEditedNoteSurvivesDelete() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.addNote("note-1", doc, "original body")
+        a.sync()
+        b.sync()
+        // b 先改正文(还没发出去),a 删(进回收站,删的时候没看到 b 的新正文):笔记留着。
+        b.exec("UPDATE item_notes SET body = 'edited before seeing the delete' WHERE item_id = 'note-1'")
+        Thread.sleep(5)
+        a.exec("UPDATE library_items SET deleted_at = '2026-10-02T00:00:00Z' WHERE item_id = 'note-1'")
+        a.sync()
+        b.sync()
+        a.sync()
+        for (d in listOf(a, b)) {
+            assertNull(d.text("SELECT deleted_at FROM library_items WHERE item_id = 'note-1'"))
+            assertEquals("edited before seeing the delete", d.text("SELECT body FROM item_notes WHERE item_id = 'note-1'"))
+        }
+    }
+
+    @Test
+    fun trashedNoteStaysTrashedWhenNobodyEdited() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.addNote("note-1", doc, "original body")
+        a.sync()
+        b.sync()
+        a.exec("UPDATE library_items SET deleted_at = '2026-10-02T00:00:00Z' WHERE item_id = 'note-1'")
+        a.sync()
+        b.sync()
+        for (d in listOf(a, b)) {
+            assertNotNull(d.text("SELECT deleted_at FROM library_items WHERE item_id = 'note-1'"))
+            assertEquals(1, d.count("SELECT COUNT(*) FROM item_notes").toInt())
+        }
+    }
+
+    @Test
+    fun concurrentlyEditedNoteKeepsBothBodies() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.addNote("note-1", doc, "original body")
+        a.sync()
+        b.sync()
+        // 两台设备各自改正文,谁也没看过谁的:两份都留。
+        a.exec("UPDATE item_notes SET body = 'edit from a' WHERE item_id = 'note-1'")
+        Thread.sleep(5)
+        b.exec("UPDATE item_notes SET body = 'edit from b' WHERE item_id = 'note-1'")
+        a.sync()
+        b.sync()
+        a.sync()
+        b.sync()
+        for (d in listOf(a, b)) {
+            assertEquals(2, d.count("SELECT COUNT(*) FROM item_notes").toInt())
+            assertEquals("edit from b", d.text("SELECT body FROM item_notes WHERE item_id = 'note-1'"))
+            val copy = d.text("SELECT body FROM item_notes WHERE item_id <> 'note-1'")!!
+            assertTrue(copy.contains("同步冲突副本"))
+            assertTrue(copy.contains("edit from a"))
+        }
+        val copyIdA = a.text("SELECT item_id FROM item_notes WHERE item_id <> 'note-1'")
+        val copyIdB = b.text("SELECT item_id FROM item_notes WHERE item_id <> 'note-1'")
+        assertEquals(copyIdA, copyIdB)
+    }
+
+    @Test
+    fun conversationMessagesAndMemoriesSync() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.addConversation("conv-main-1", doc)
+        a.addMessage("m1", "conv-main-1", 1, "user", "what is this paper about?", "0001")
+        a.addMessage("m2", "conv-main-1", 2, "assistant", "It is about quantum chemistry.", "0002")
+        a.addMemory("mem-1", doc, "user prefers concise answers")
+        a.sync()
+        b.sync()
+        assertEquals("Chat about the book", b.text("SELECT title FROM ask_conversations WHERE conversation_id = 'conv-main-1'"))
+        assertEquals("open", b.text("SELECT status FROM ask_conversations WHERE conversation_id = 'conv-main-1'"))
+        assertEquals(2, b.count("SELECT COUNT(*) FROM ask_conversation_messages").toInt())
+        assertEquals("what is this paper about?", b.text("SELECT text FROM ask_conversation_messages WHERE message_id = 'm1'"))
+        assertEquals("user prefers concise answers", b.text("SELECT text FROM ask_memories WHERE memory_id = 'mem-1'"))
+        assertEquals(0, b.sync().exported)
+        // 两台设备各自追加消息:都留下,seq 由 order_key 在本机排。
+        a.addMessage("m3", "conv-main-1", 3, "user", "thanks", "0003")
+        Thread.sleep(5)
+        b.addMessage("m4", "conv-main-1", 3, "user", "one more question", "0004")
+        a.sync()
+        b.sync()
+        a.sync()
+        for (d in listOf(a, b)) {
+            assertEquals(4, d.count("SELECT COUNT(*) FROM ask_conversation_messages").toInt())
+            val order = d.text(
+                "SELECT group_concat(message_id, ',') FROM (SELECT message_id FROM ask_conversation_messages ORDER BY seq)",
+            )
+            assertEquals("m1,m2,m3,m4", order)
+        }
+    }
+
+    @Test
+    fun deletedConversationComesBackWhenChatContinues() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.addConversation("conv-main-1", doc)
+        a.addMessage("m1", "conv-main-1", 1, "user", "hello", "0001")
+        a.sync()
+        b.sync()
+        // a 删了对话;b 在删除之后又接着聊:整个对话连同以前的消息回来。
+        a.exec("DELETE FROM ask_conversations WHERE conversation_id = 'conv-main-1'")
+        a.sync()
+        b.sync()
+        assertEquals(0, b.count("SELECT COUNT(*) FROM ask_conversations").toInt())
+        assertEquals(0, b.count("SELECT COUNT(*) FROM ask_conversation_messages").toInt())
+        Thread.sleep(5)
+        b.addConversation("conv-main-1", doc)
+        b.addMessage("m2", "conv-main-1", 2, "user", "hello again", "0002")
+        b.sync()
+        a.sync()
+        b.sync()
+        for (d in listOf(a, b)) {
+            assertEquals(1, d.count("SELECT COUNT(*) FROM ask_conversations").toInt())
+            assertEquals(2, d.count("SELECT COUNT(*) FROM ask_conversation_messages").toInt())
+        }
     }
 
     @Test
@@ -268,6 +422,24 @@ class SyncKotlinTest {
         a.sync()
         b.sync()
         assertEquals("Terms v2", b.text("SELECT name FROM glossaries WHERE glossary_id = 'g1'"))
+    }
+
+    @Test
+    fun joiningDeviceKeepsItsOwnBooksAndMerges() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.sync()
+        // b 加入之前就有同一本书(本机导入):不因为对方而丢,内容合并。
+        b.addBook(doc, "20261001000000-cccccc", "20261001000000-dddddd", "succeeded")
+        b.exec("UPDATE item_files SET reading_status = 'reading' WHERE file_id = ?", doc)
+        b.sync()
+        a.sync()
+        for (d in listOf(a, b)) {
+            assertEquals("Book", d.text("SELECT title FROM item_references WHERE item_id = ?", doc))
+            assertEquals("reading", d.text("SELECT reading_status FROM item_files WHERE file_id = ?", doc))
+        }
+        assertEquals(0, b.sync().pending)
     }
 
     @Test

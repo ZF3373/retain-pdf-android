@@ -1,30 +1,38 @@
 package com.retainpdf.android.core.sync
 
-/** 同步实体:根表 + 子表,与电脑版 db/sync.rs 的 entity_spec 一致。 */
+/** 同步实体:根表 + 子表,与电脑版 db/sync.rs 的 entity_spec 一致(格式 8,数据库 v52)。 */
 object EntitySpec {
     data class Table(val name: String, val keyColumns: List<String>)
 
     val KINDS: List<String> = listOf(
-        "upload", "document", "collection", "collection_member", "favorite",
-        "job", "glossary", "asset", "conversation", "calculation", "operation",
+        "upload", "document", "collection", "collection_member", "job", "glossary", "tag",
+        "book_note", "book_highlight", "ask_conversation", "ask_message", "ask_memory",
     )
 
+    /** 以前同步过、后来删掉的种类:收到当过时的改动忽略,不当成新种类存着等升级。 */
+    val RETIRED_KINDS: Set<String> = setOf("favorite", "asset", "conversation", "calculation", "operation")
+
     val SEED_VERSIONS: Map<String, Int> = linkedMapOf(
-        "upload" to 1, "document" to 2, "collection" to 1, "collection_member" to 1,
-        "favorite" to 1, "job" to 1, "glossary" to 1, "asset" to 1,
-        "conversation" to 1, "calculation" to 1, "operation" to 1,
+        "upload" to 1, "document" to 4, "collection" to 1, "collection_member" to 2,
+        "job" to 2, "glossary" to 1, "tag" to 1,
+        "book_note" to 1, "book_highlight" to 1,
+        "ask_conversation" to 1, "ask_message" to 1, "ask_memory" to 1,
     )
 
     private val SPECS: Map<String, List<Table>> = mapOf(
         "upload" to listOf(Table("uploads", listOf("upload_id"))),
         "document" to listOf(
-            Table("documents", listOf("document_id")),
-            Table("document_title_state", listOf("document_id")),
-            Table("document_metadata_suggestions", listOf("document_id")),
+            Table("library_items", listOf("item_id")),
+            Table("item_references", listOf("item_id")),
+            Table("item_creators", listOf("item_id")),
+            Table("item_files", listOf("item_id")),
+            Table("item_title_suggestions", listOf("item_id")),
+            Table("item_tags", listOf("item_id")),
+            Table("item_relations", listOf("subject_item_id")),
         ),
         "collection" to listOf(Table("collections", listOf("collection_id"))),
-        "collection_member" to listOf(Table("collection_documents", listOf("collection_id", "document_id"))),
-        "favorite" to listOf(Table("favorites", listOf("favorite_id"))),
+        "collection_member" to listOf(Table("collection_items", listOf("collection_id", "item_id"))),
+        "tag" to listOf(Table("tags", listOf("tag_id"))),
         "job" to listOf(
             Table("jobs", listOf("job_id")),
             Table("artifacts", listOf("job_id")),
@@ -34,31 +42,47 @@ object EntitySpec {
             Table("pipeline_units", listOf("job_id")),
             Table("pipeline_dispatches", listOf("job_id")),
             Table("events", listOf("job_id")),
+            Table("job_stage_history", listOf("job_id")),
         ),
         "glossary" to listOf(Table("glossaries", listOf("glossary_id"))),
-        "asset" to listOf(Table("assets", listOf("asset_id"))),
-        "conversation" to listOf(
-            Table("ai_conversations", listOf("conversation_id")),
-            Table("ai_messages", listOf("conversation_id")),
+        "book_note" to listOf(
+            Table("library_items", listOf("item_id")),
+            Table("item_notes", listOf("item_id")),
         ),
-        "calculation" to listOf(
-            Table("agent_calculation_runs", listOf("calculation_id")),
-            Table("agent_calculation_artifacts", listOf("calculation_id")),
+        "book_highlight" to listOf(
+            Table("library_items", listOf("item_id")),
+            Table("item_annotations", listOf("item_id")),
         ),
-        "operation" to listOf(
-            Table("document_operations", listOf("operation_id")),
-            Table("document_operation_attempts", listOf("operation_id")),
-            Table("document_operation_events", listOf("operation_id")),
-            Table("document_versions", listOf("operation_id")),
-        ),
+        "ask_conversation" to listOf(Table("ask_conversations", listOf("conversation_id"))),
+        "ask_message" to listOf(Table("ask_conversation_messages", listOf("message_id"))),
+        "ask_memory" to listOf(Table("ask_memories", listOf("memory_id"))),
     )
 
     fun spec(kind: String): List<Table>? = SPECS[kind]
 
+    /** 根表里哪些行才是这一种(同一张主表上有几种实体时)。 */
+    fun rootFilter(kind: String): String = when (kind) {
+        "document" -> "item_type NOT IN ('note', 'annotation')"
+        "book_note" -> "item_type = 'note'"
+        "book_highlight" -> "item_type = 'annotation'"
+        else -> "1"
+    }
+
+    /** 一个实体最多一行、按列合并的子表(其余子表整张当一个字段)。 */
+    fun mergesByColumn(table: String): Boolean =
+        table == "item_files" || table == "item_notes" || table == "item_annotations"
+
+    /** 写入别的设备发来的实体时,按主键覆盖、不先删的子表(其余子表先删后插)。 */
+    val UPSERT_CHILD_TABLES: Set<String> = setOf("item_files", "item_notes", "item_annotations")
+
+    /** 删掉的内容也留着原文、照样合并的种类。 */
+    fun keepsDeletedContent(kind: String): Boolean =
+        kind == "book_note" || kind == "book_highlight" ||
+            kind == "ask_conversation" || kind == "ask_message" || kind == "ask_memory"
+
     fun localOnlyColumns(table: String): Set<String> = when (table) {
-        "ai_conversations" -> setOf(
-            "agent_runtime_id", "agent_session_cursor", "agent_session_revision", "agent_session_updated_at",
-        )
+        "item_files" -> setOf("chosen_version_id")
+        "ask_conversation_messages" -> setOf("seq", "session_id", "client_message_id")
         else -> emptySet()
     }
 

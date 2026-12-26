@@ -1,6 +1,7 @@
 package com.retainpdf.android.core.sync
 
 import com.retainpdf.android.core.Json
+import com.retainpdf.android.data.db.Schema
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -60,11 +61,13 @@ data class MaintenancePolicy(
     val retireGraceMs: Long = 7L * 24 * 3600 * 1000,
     val repackBelow: Double = 0.5,
     val refreshStatesMs: Long = 10L * 60 * 1000,
+    val keepDeletedMs: Long = 90L * 24 * 3600 * 1000,
 )
 
 /**
- * 一轮同步:导出本机改动 → 读别的设备的改动 → 重试等待区。
- * 合并规则与电脑版 engine.rs 一致:逐字段比时钟,新的胜出;删除也是一条带时钟的记录。
+ * 一轮同步,与电脑版 engine.rs 一致(格式 8):
+ * 加入(第一次开、换文件夹、有了新种类)先收别的设备的内容再发;逐字段比时钟合并;
+ * 删除也是一条带时钟的记录;笔记、对话等删掉的内容也留着原文照样合并。
  */
 class SyncEngine(
     private val db: SyncDb,
@@ -80,15 +83,30 @@ class SyncEngine(
         data class Applied(val deleted: Boolean, val written: Int, val removed: Int) : Considered()
         object Stale : Considered()
         object Rejected : Considered()
-        data class Parked(val reason: String) : Considered()
+        data class Parked(val reason: String, val parent: SyncParent?) : Considered()
     }
 
+    /** 一个实体合并后要落到本机的样子。 */
     private data class Target(
-        val rows: SyncRows?,
-        val files: List<SyncFileEntry>,
-        val clocks: Map<String, String>,
+        val content: Version?,
+        val deleted: Boolean,
         val clock: String,
+        val unsent: Boolean,
     )
+
+    /** 本机这一份。 */
+    private data class Local(
+        val content: Version? = null,
+        val tombstone: String? = null,
+        val unsent: Boolean = false,
+        val adopted: Boolean = false,
+        val files: List<Pair<String, String>> = emptyList(),
+    )
+
+    /** 加入一个可能已经有内容的同步文件夹:先收再发。 */
+    private data class Joining(val kinds: Set<String>, val restored: Boolean) {
+        fun keepsOwn(): Boolean = !restored
+    }
 
     private class Batch {
         val items = mutableListOf<Pair<SyncDirty, ChangeRecord>>()
@@ -115,7 +133,13 @@ class SyncEngine(
 
     /** 跑一轮同步。第一次跑时把本机现有的书库全部放进去。 */
     fun runCycle(): SyncReport {
-        val (folderId, formatVersion) = store.ensureVersion()
+        val (folderId, initialVersion) = store.ensureVersion()
+        var formatVersion = initialVersion
+        // 新格式的行旧版本读不了:发任何东西之前先把文件夹升上去。
+        if (formatVersion < SyncStore.SYNC_FORMAT_VERSION) {
+            store.upgradeFormat(folderId)
+            formatVersion = SyncStore.SYNC_FORMAT_VERSION
+        }
         var folderChanged = false
         when (val known = db.stateGet(STATE_FOLDER_ID)) {
             null -> db.stateSet(STATE_FOLDER_ID, folderId)
@@ -146,15 +170,26 @@ class SyncEngine(
             store.writeDevice(device, deviceName)
             db.stateSet(STATE_DEVICE_WRITTEN, written)
         }
-        seed()
+        val joining = joining()
         val report = SyncReport(deviceId = device, folderChanged = folderChanged, deviceRenewed = deviceRenewed)
         val hlc = Hlc.fromEncoded(db.stateGet(STATE_CLOCK))
         var own = DeviceState()
         var failure: Exception? = null
         try {
             val states = deviceStates()
+            reapplyAfterUpgrade()
+            db.resolveMissingRefs()
+            if (joining != null) {
+                import(device, states, hlc, report, joining)
+                finishJoining(device, joining, hlc)
+            }
             export(device, hlc, report)
-            import(device, states, hlc, report)
+            if (joining != null) {
+                retryPending(hlc, report, null)
+            } else {
+                import(device, states, hlc, report, null)
+            }
+            db.resolveMissingRefs()
             own = states[device] ?: DeviceState()
         } catch (e: Exception) {
             failure = e
@@ -169,7 +204,7 @@ class SyncEngine(
         }
         store.endCycle()
         failure?.let { throw it }
-        report.pending = db.pendingSummary(Int.MAX_VALUE).first
+        report.pending = db.pendingSummary(0).first
         return report
     }
 
@@ -202,27 +237,105 @@ class SyncEngine(
         db.stateSet("$STATE_BASE_PREFIX$device", state.base.toString())
     }
 
-    private fun seed() {
-        val seeded: MutableMap<String, Int> = when (val raw = db.stateGet(STATE_SEEDED)) {
-            null -> linkedMapOf()
-            "1" -> linkedMapOf(
-                "upload" to 1, "document" to 1, "collection" to 1,
-                "collection_member" to 1, "favorite" to 1, "job" to 1,
-            )
-            else -> try {
-                val obj = JSONObject(raw)
-                val map = linkedMapOf<String, Int>()
-                for (key in obj.keys()) map[key] = obj.getInt(key)
-                map
-            } catch (e: Exception) {
-                linkedMapOf()
+    private fun seeded(): MutableMap<String, Int> = when (val raw = db.stateGet(STATE_SEEDED)) {
+        null -> linkedMapOf()
+        "1" -> linkedMapOf(
+            "upload" to 1, "document" to 1, "collection" to 1,
+            "collection_member" to 1, "favorite" to 1, "job" to 1,
+        )
+        else -> try {
+            val obj = JSONObject(raw)
+            val map = linkedMapOf<String, Int>()
+            for (key in obj.keys()) map[key] = obj.getInt(key)
+            map
+        } catch (e: Exception) {
+            linkedMapOf()
+        }
+    }
+
+    /** 要不要按「加入」来:有从没登记过的种类,或者刚恢复过备份。登记版本旧了的照旧重新登记。 */
+    private fun joining(): Joining? {
+        if (db.stateGet(STATE_REJOIN_AFTER_RESTORE) != null) {
+            return Joining(EntitySpec.KINDS.toSet(), restored = true)
+        }
+        val seeded = seeded()
+        val outdated = EntitySpec.SEED_VERSIONS.filter { (kind, version) ->
+            seeded[kind]?.let { it < version } == true
+        }.keys.toList()
+        if (outdated.isNotEmpty()) {
+            db.seed(outdated)
+            for ((kind, version) in EntitySpec.SEED_VERSIONS) if (kind in outdated) seeded[kind] = version
+            db.stateSet(STATE_SEEDED, JSONObject(seeded as Map<*, *>).toString())
+        }
+        val kinds = EntitySpec.SEED_VERSIONS.keys.filter { it !in seeded }.toSet()
+        return if (kinds.isNotEmpty()) Joining(kinds, restored = false) else null
+    }
+
+    /** 别的设备的内容收完了:本机有、同步文件夹里没有的,配好时钟记上账、标成待发送。 */
+    private fun finishJoining(device: String, joining: Joining, hlc: Hlc) {
+        for (kind in joining.kinds) {
+            for (key in db.unrecorded(kind)) {
+                if (!EntitySpec.isValidKey(key)) continue
+                val rows = localRows(kind, key) ?: continue
+                if (inProgress(kind, rows)) continue
+                val found = firstFound(device, kind, key, rows, joining.restored)
+                hlc.observe(found.clock)
+                recordState(kind, key, found, deleted = false, clock = found.clock, unsent = true)
             }
         }
-        val due = EntitySpec.SEED_VERSIONS.filter { (kind, version) -> (seeded[kind] ?: 0) < version }.keys.toList()
-        if (due.isEmpty()) return
-        db.seed(due)
-        EntitySpec.SEED_VERSIONS.forEach { (kind, version) -> seeded[kind] = version }
-        db.stateSet(STATE_SEEDED, JSONObject(seeded as Map<*, *>).toString())
+        val seeded = seeded()
+        for ((kind, version) in EntitySpec.SEED_VERSIONS) if (kind in joining.kinds) seeded[kind] = version
+        val clock = if (joining.keepsOwn()) hlc.tick(Hlc.nowMs(), device) else null
+        db.finishJoining(JSONObject(seeded as Map<*, *>).toString(), clock)
+    }
+
+    private fun firstFound(device: String, kind: String, key: String, rows: SyncRows, restored: Boolean): Version {
+        val (files, complete) = manifest(kind, key, rows, emptyList())
+        val nowMs = Hlc.nowMs()
+        val fallbackMs = db.dirtySince(kind, key)?.let { Hlc.isoMs(it) } ?: nowMs
+        val origin = if (restored) {
+            SyncMerge.Origin.Restored(device)
+        } else {
+            SyncMerge.Origin.Found(device, fallbackMs, nowMs)
+        }
+        return SyncMerge.firstVersion(kind, rows, files, complete, origin)
+    }
+
+    /** 记下一个实体的内容和时钟,不动业务表。 */
+    private fun recordState(kind: String, key: String, content: Version?, deleted: Boolean, clock: String, unsent: Boolean) {
+        db.recordEntity(updateOf(kind, key, content, deleted, clock, unsent))
+    }
+
+    /** 升级以后表里多了列:以前收到过、那时没有地方放的,现在写进去(在发之前做)。 */
+    private fun reapplyAfterUpgrade() {
+        val version = Schema.SCHEMA_VERSION.toString()
+        val last = db.stateGet(STATE_SCHEMA)
+        if (last == version) return
+        if (last != null) {
+            for (kind in EntitySpec.KINDS.filter { EntitySpec.keepsDeletedContent(it) }) {
+                for (key in db.settledKeys(kind)) {
+                    val state = db.entityState(kind, key) ?: continue
+                    val rows = localRows(kind, key) ?: continue
+                    val known = recordedContent(kind, state) ?: continue
+                    val local = SyncMerge.fields(kind, rows, emptyList())
+                    val same = SyncMerge.fields(kind, known.rows, emptyList()).all { (field, value) ->
+                        !local.containsKey(field) || Json.equal(local[field], value)
+                    }
+                    if (same) continue
+                    val update = updateOf(kind, key, known, deleted = false, clock = state.clock, unsent = false)
+                    db.applyEntity(update, localized(known.rows))
+                }
+            }
+        }
+        db.stateSet(STATE_SCHEMA, version)
+    }
+
+    private fun updateOf(kind: String, key: String, content: Version?, deleted: Boolean, clock: String, unsent: Boolean, announce: Boolean = false): SyncEntityUpdate {
+        val digest = if (content == null || deleted || unsent) "" else digestOf(content.rows, content.files)
+        val baseJson = content?.rows?.let { Json.canonical(ChangeRecord.rowsToJson(it)) } ?: ""
+        val clocksJson = content?.clocks?.let { JSONObject(it as Map<*, *>).toString() } ?: "{}"
+        val files = if (content == null || deleted) emptyList() else content.files.map { it.path to it.sha256 }
+        return SyncEntityUpdate(kind, key, clock, deleted, digest, baseJson, clocksJson, files, announce)
     }
 
     // ---------------------------------------------------------------- 可移植路径
@@ -303,8 +416,48 @@ class SyncEngine(
 
     private fun localRows(kind: String, key: String): SyncRows? = db.readEntity(kind, key)?.let { portable(it) }
 
-    private fun localFiles(kind: String, key: String, rows: SyncRows): List<SyncFileEntry> =
-        SyncFiles.entityFiles(dataRoot, kind, key, rows).mapNotNull { SyncFiles.fileHash(db, dataRoot, it) }
+    /** 本机表里现在的内容,加上记账里有、这个版本的表里没有的列:接着合并、再发出去时都不能丢。 */
+    private fun localContent(kind: String, key: String, state: SyncEntityState): SyncRows? {
+        val rows = localRows(kind, key) ?: return null
+        if (!EntitySpec.keepsDeletedContent(kind)) return rows
+        val known = try {
+            ChangeRecord.rowsFromJson(JSONObject(state.baseJson))
+        } catch (e: Exception) {
+            return rows
+        }
+        val out = rows.mapValues { (_, list) -> list.map { JSONObject(it.toString()) } }
+        for ((table, list) in out) {
+            val row = list.firstOrNull() ?: continue
+            val knownRow = known[table]?.firstOrNull() ?: continue
+            for (column in knownRow.keys()) {
+                if (!row.has(column)) row.put(column, knownRow.get(column))
+            }
+        }
+        return out
+    }
+
+    /**
+     * 这个实体现在有哪些文件;库里指着的都在磁盘上时第二项为 true。
+     * 清单里有、磁盘上没有的:库里还指着的是丢了,留在清单里(能取回就取回);程序删掉的照旧去掉。
+     */
+    private fun manifest(kind: String, key: String, rows: SyncRows, known: List<Pair<String, String>>): Pair<List<SyncFileEntry>, Boolean> {
+        val files = mutableListOf<SyncFileEntry>()
+        for (path in SyncFiles.entityFiles(dataRoot, kind, key, rows)) {
+            SyncFiles.fileHash(db, dataRoot, path)?.let { files += it }
+        }
+        val missing = SyncFiles.missingReferences(dataRoot, kind, key, rows)
+        if (missing.isEmpty()) return files to true
+        for ((path, sha) in known) {
+            if (files.any { it.path == path } || !missing.covers(path) || SyncFiles.localOnlyFile(kind, key, path)) continue
+            val checked = SyncFiles.checkedRelative(path) ?: continue
+            val file = File(dataRoot, checked)
+            if (!file.exists()) fetch(sha, file)
+            val entry = SyncFiles.fileHash(db, dataRoot, file)?.takeIf { it.sha256 == sha }
+            files += entry ?: SyncFileEntry(path, sha, db.blobLocations(sha).firstOrNull()?.length ?: 0)
+        }
+        files.sortBy { it.path }
+        return files to missing.onlyRebuildable()
+    }
 
     // ---------------------------------------------------------------- 导出
 
@@ -329,7 +482,9 @@ class SyncEngine(
                     }
                     val checked = SyncFiles.checkedRelative(file.path)
                         ?: throw IllegalStateException("refusing sync path ${file.path}")
-                    fresh += File(dataRoot, checked) to file.sha256
+                    val path = File(dataRoot, checked)
+                    if (!path.isFile) continue
+                    fresh += path to file.sha256
                     freshBytes += file.size
                 }
                 if (batch.items.isNotEmpty() && batch.bytes + freshBytes > PACK_BYTES) {
@@ -358,42 +513,56 @@ class SyncEngine(
     private fun exportRecord(device: String, hlc: Hlc, item: SyncDirty): ChangeRecord? {
         if (EntitySpec.spec(item.kind) == null || !EntitySpec.isValidKey(item.key)) return null
         val state = db.entityState(item.kind, item.key)
-        val rows = localRows(item.kind, item.key)
+        val live = state?.takeIf { !it.deleted }
+        val rows = if (live != null) localContent(item.kind, item.key, live) else localRows(item.kind, item.key)
         if (rows == null) {
-            if (state == null || state.deleted) return null
+            // 消息只跟着对话删;别的设备在那之后又接着聊的话,整个对话连同以前的消息一起回来。
+            if (item.kind == "ask_message" || state == null || state.deleted) return null
             val clock = hlc.tick(Hlc.isoMs(item.changedAt), device)
             return ChangeRecord(item.kind, item.key, clock, device, true, null, emptyList(), emptyMap())
         }
         if (inProgress(item.kind, rows)) return null
-        val files = localFiles(item.kind, item.key, rows)
-        val digest = digestOf(rows, files)
-        val live = state?.takeIf { !it.deleted }
-        if (live != null && live.digest == digest) return null
-        val baseFields: Map<String, Any?>
-        val clocks: MutableMap<String, String>
-        if (live != null) {
+        val (files, complete) = manifest(item.kind, item.key, rows, live?.files ?: emptyList())
+        // 对话用过一次就算新的,哪怕这一行一个字没变:它得比别处在这之前的删除新。
+        val used = item.kind == "ask_conversation"
+        if (!used && live != null && live.digest == digestOf(rows, files)) return null
+        val version: Version = if (live != null) {
             val base: SyncRows = try {
                 ChangeRecord.rowsFromJson(JSONObject(live.baseJson))
             } catch (e: Exception) {
                 emptyMap()
             }
-            var baseFiles = live.files.mapNotNull { ref ->
-                files.firstOrNull { it.path == ref.first && it.sha256 == ref.second }
+            val known = parseClocks(live.clocksJson).toMutableMap()
+            val untouched = SyncMerge.untouchedNewColumns(item.kind, rows, base, device)
+            val before = SyncMerge.fields(item.kind, base, emptyList())
+            val sameManifest = SyncMerge.sameFiles(files, entriesOf(live.files))
+            val changed = SyncMerge.fields(item.kind, rows, files).filter { (field, value) ->
+                if (field in untouched) return@filter false
+                val same = if (field == SyncMerge.FILES_FIELD) sameManifest else before.containsKey(field) && Json.equal(before[field], value)
+                !same || SyncMerge.clockOf(known, field) == null
+            }.keys.toSet()
+            known.putAll(untouched)
+            when {
+                changed.isEmpty() && live.digest.isNotEmpty() && !used -> return null
+                changed.isEmpty() && live.digest.isEmpty() ->
+                    SyncMerge.newVersion(item.kind, rows, files, known, live.clock)
+                else -> {
+                    val clock = hlc.tick(Hlc.isoMs(item.changedAt), device)
+                    val clocks = known.toMutableMap()
+                    for (field in changed) clocks[field] = clock
+                    SyncMerge.noteEdited(SyncMerge.newVersion(item.kind, rows, files, clocks, clock), changed)
+                }
             }
-            if (baseFiles.size != live.files.size) baseFiles = emptyList()
-            baseFields = fields(item.kind, base, baseFiles)
-            clocks = parseClocks(live.clocksJson).toMutableMap()
+        } else if (state != null) {
+            // 删了又建回来:整条都是新的。
+            val clock = hlc.tick(Hlc.isoMs(item.changedAt), device)
+            val fresh = SyncMerge.newVersion(item.kind, rows, files, emptyMap(), clock)
+            SyncMerge.noteEdited(fresh, fresh.clocks.keys.filter { !it.contains('@') && !it.contains('^') }.toSet())
         } else {
-            baseFields = emptyMap()
-            clocks = mutableMapOf()
+            val clock = hlc.tick(Hlc.isoMs(item.changedAt), device)
+            SyncMerge.firstVersion(item.kind, rows, files, complete, SyncMerge.Origin.New(clock))
         }
-        val clock = hlc.tick(Hlc.isoMs(item.changedAt), device)
-        for ((field, value) in fields(item.kind, rows, files)) {
-            val baseValue = baseFields[field]
-            val same = baseFields.containsKey(field) && Json.equal(baseValue, value)
-            if (!same || field !in clocks) clocks[field] = clock
-        }
-        return ChangeRecord(item.kind, item.key, clock, device, false, rows, files, clocks)
+        return ChangeRecord(item.kind, item.key, version.clock, device, false, version.rows, version.files, version.clocks)
     }
 
     private fun flush(device: String, batch: Batch, report: SyncReport) {
@@ -411,24 +580,33 @@ class SyncEngine(
         batch.shas.clear()
         batch.bytes = 0
         for ((item, record) in items) {
-            val refs = record.files.map { it.path to it.sha256 }
-            val digest = if (record.rows != null) digestOf(record.rows, record.files) else ""
-            val baseJson = record.rows?.let { Json.canonical(ChangeRecord.rowsToJson(it)) } ?: ""
-            db.recordEntity(
-                SyncEntityUpdate(
-                    record.kind, record.key, record.clock, record.deleted, digest, baseJson,
-                    JSONObject(record.clocks as Map<*, *>).toString(), refs,
-                ),
-            )
+            val content = if (record.rows != null) contentOf(record) else lastContent(record.kind, record.key)
+            recordState(record.kind, record.key, content, record.deleted, record.clock, unsent = false)
             db.clearDirty(item)
             report.exported += 1
         }
     }
 
+    /** 删了还要接着合并的种类,记账里最后的内容。 */
+    private fun lastContent(kind: String, key: String): Version? {
+        if (!EntitySpec.keepsDeletedContent(kind)) return null
+        return db.entityState(kind, key)?.let { recordedContent(kind, it) }
+    }
+
+    private fun recordedContent(kind: String, state: SyncEntityState): Version? {
+        val rows = try {
+            ChangeRecord.rowsFromJson(JSONObject(state.baseJson))
+        } catch (e: Exception) {
+            return null
+        }
+        return SyncMerge.newVersion(kind, rows, entriesOf(state.files), parseClocks(state.clocksJson), "")
+    }
+
     // ---------------------------------------------------------------- 导入
 
-    private fun retryPending(hlc: Hlc, report: SyncReport) {
+    private fun retryPending(hlc: Hlc, report: SyncReport, joining: Joining?) {
         while (true) {
+            buryOrphans()
             val before = report.applied + report.stale + report.rejected
             for (pending in db.pendingRecords()) {
                 val record = try {
@@ -437,14 +615,14 @@ class SyncEngine(
                     db.unpark(pending.kind, pending.key, pending.clock)
                     continue
                 }
-                considerAndCount(record, hlc, report, fresh = false)
+                considerAndCount(record, hlc, report, fresh = false, joining = joining)
             }
             if (report.applied + report.stale + report.rejected == before) return
         }
     }
 
-    private fun import(device: String, states: Map<String, DeviceState>, hlc: Hlc, report: SyncReport) {
-        retryPending(hlc, report)
+    private fun import(device: String, states: Map<String, DeviceState>, hlc: Hlc, report: SyncReport, joining: Joining?) {
+        retryPending(hlc, report, joining)
         for ((other, state) in states) {
             if (other == device) continue
             var segment = db.cursor(other)
@@ -462,7 +640,7 @@ class SyncEngine(
                             if (record.device != other) {
                                 throw IllegalStateException("change record from ${record.device} found in $other's folder")
                             }
-                            considerAndCount(record, hlc, report, fresh = true)
+                            considerAndCount(record, hlc, report, fresh = true, joining = joining)
                         }
                         segment += 1
                         db.setCursor(other, segment)
@@ -471,36 +649,87 @@ class SyncEngine(
                 }
             }
         }
-        retryPending(hlc, report)
+        retryPending(hlc, report, joining)
     }
 
-    private fun considerAndCount(record: ChangeRecord, hlc: Hlc, report: SyncReport, fresh: Boolean) {
-        when (val outcome = consider(record, hlc)) {
+    /** 上级删了、跟着没了的内容挪进等待区。 */
+    private fun buryOrphans() {
+        for (orphan in db.orphans()) {
+            val rows = try {
+                ChangeRecord.rowsFromJson(JSONObject(orphan.baseJson))
+            } catch (e: Exception) {
+                emptyMap()
+            }
+            val parent = parentOf(orphan.kind, rows)
+            val record = ChangeRecord(
+                kind = orphan.kind,
+                key = orphan.key,
+                clock = orphan.clock,
+                device = orphan.clock.split('-', limit = 3).getOrElse(2) { "" },
+                deleted = false,
+                rows = rows,
+                files = emptyList(),
+                clocks = parseClocks(orphan.clocksJson),
+            )
+            db.bury(orphan, record.toJsonLine(), waitingFor(parent), parent)
+        }
+    }
+
+    private fun considerAndCount(record: ChangeRecord, hlc: Hlc, report: SyncReport, fresh: Boolean, joining: Joining?) {
+        // 旧版本设备发来的先按现在的表结构改写,逐字段合并才比得上本机的字段。
+        var current = record.rows?.let { rows ->
+            SyncMerge.upgradeLegacyRecord(record.kind, rows, record.clocks)
+        }?.let { (rows, clocks) -> record.copy(rows = rows, clocks = clocks) } ?: record
+        var considered = screen(current)
+        if (considered == null) {
+            hlc.observe(current.clock)
+            // 同一实体已经有一条等着的:先并成一条,哪台设备的改动都不丢。
+            if (fresh) {
+                val waiting = db.pendingRecord(current.kind, current.key)?.let { json ->
+                    try {
+                        ChangeRecord.fromJson(JSONObject(json))
+                    } catch (e: Exception) {
+                        null
+                    }
+                }?.takeIf { screen(it) == null }
+                if (waiting != null) {
+                    val (joined, conflict) = joinRecords(waiting, current)
+                    current = joined
+                    keepConflictCopy(current.key, conflict)
+                }
+            }
+            considered = consider(current, joining)
+        }
+        when (considered) {
             is Considered.Applied -> {
                 report.applied += 1
-                if (outcome.deleted) report.deleted += 1
-                report.filesWritten += outcome.written
-                report.filesRemoved += outcome.removed
-                db.unpark(record.kind, record.key, record.clock)
+                if (considered.deleted) report.deleted += 1
+                report.filesWritten += considered.written
+                report.filesRemoved += considered.removed
+                db.unpark(current.kind, current.key, current.clock)
             }
             is Considered.Rejected -> {
                 report.rejected += 1
-                db.unpark(record.kind, record.key, record.clock)
+                db.unpark(current.kind, current.key, current.clock)
             }
             is Considered.Stale -> {
                 report.stale += 1
-                db.unpark(record.kind, record.key, record.clock)
+                db.unpark(current.kind, current.key, current.clock)
             }
             is Considered.Parked -> {
                 if (fresh) report.parked += 1
-                db.park(record.kind, record.key, record.clock, record.toJsonLine(), outcome.reason)
+                db.park(current.kind, current.key, current.clock, current.toJsonLine(), considered.reason, considered.parent)
             }
         }
     }
 
-    private fun consider(record: ChangeRecord, hlc: Hlc): Considered {
+    /** 不看本机内容就能定的:过时的种类、不认识的种类、格式不对的。null:往下看。 */
+    private fun screen(record: ChangeRecord): Considered? {
+        if (record.kind in EntitySpec.RETIRED_KINDS || isLeakedMark(record)) {
+            return Considered.Stale
+        }
         if (EntitySpec.spec(record.kind) == null && EntitySpec.isKindName(record.kind) && EntitySpec.isValidKey(record.key)) {
-            return Considered.Parked("${record.kind} needs a newer version of the app")
+            return Considered.Parked("${record.kind} needs a newer version of the app", null)
         }
         if (EntitySpec.spec(record.kind) == null ||
             !EntitySpec.isValidKey(record.key) ||
@@ -512,122 +741,192 @@ class SyncEngine(
             return Considered.Rejected
         }
         record.rows?.let { rows ->
-            SyncFiles.pathOutsideDataRoot(rows)?.let { return Considered.Rejected }
+            if (SyncFiles.pathOutsideDataRoot(rows) != null) return Considered.Rejected
         }
-        hlc.observe(record.clock)
-        if (db.dirtySince(record.kind, record.key) != null) {
-            return Considered.Parked("local changes not sent yet")
-        }
-        val state = db.entityState(record.kind, record.key)
-        db.readEntity(record.kind, record.key)?.let { rows ->
-            if (inProgress(record.kind, rows)) {
-                return Considered.Parked("${record.kind} is still running on this device")
-            }
-        }
-        val target = if (record.deleted) {
-            if (state != null && state.clock >= record.clock) return Considered.Stale
-            Target(null, emptyList(), emptyMap(), record.clock)
-        } else {
-            merge(record, state) ?: return Considered.Stale
-        }
-        return apply(record, state, target)
+        return null
     }
 
-    private fun merge(record: ChangeRecord, state: SyncEntityState?): Target? {
-        val remoteRows = record.rows ?: return null
-        fun clockOf(field: String): String = record.clocks[field] ?: record.clock
-        val local: SyncRows? = when {
-            state != null && state.deleted -> {
-                if (state.clock >= record.clock) return null
-                null
+    /** 本机这一份:记过账的照账,从没记过账、正在加入的配上时钟。 */
+    private fun local(record: ChangeRecord, joining: Joining?): Local {
+        val kind = record.kind
+        val state = db.entityState(kind, record.key)
+            ?: run {
+                val active = joining?.takeIf { kind in it.kinds } ?: return Local()
+                val rows = localRows(kind, record.key) ?: return Local()
+                val found = firstFound(deviceId(), kind, record.key, rows, active.restored)
+                return Local(
+                    files = found.files.map { it.path to it.sha256 },
+                    content = found,
+                    unsent = true,
+                    adopted = true,
+                )
             }
-            state != null -> localRows(record.kind, record.key)
-            else -> null
+        if (state.deleted) {
+            val content = if (EntitySpec.keepsDeletedContent(kind)) recordedContent(kind, state) else null
+            return Local(content = content, tombstone = state.clock, files = state.files)
         }
-        if (local == null) {
-            val clocks = fields(record.kind, remoteRows, record.files).keys.associateWith { clockOf(it) }
-            return Target(remoteRows, record.files, clocks, record.clock)
+        val rows = localContent(kind, record.key, state)
+        val content = rows?.let {
+            val recorded = try {
+                ChangeRecord.rowsFromJson(JSONObject(state.baseJson))
+            } catch (e: Exception) {
+                emptyMap()
+            }
+            val clocks = parseClocks(state.clocksJson).toMutableMap()
+            clocks.putAll(SyncMerge.untouchedNewColumns(kind, it, recorded, deviceId()))
+            SyncMerge.newVersion(kind, it, entriesOf(state.files), clocks, state.clock)
         }
-        val liveState = state ?: return null
-        val clocks = parseClocks(liveState.clocksJson).toMutableMap()
-        var files = liveState.files.map { SyncFileEntry(it.first, it.second, 0) }
-        val rows = local.mapValues { (_, value) -> value.map { JSONObject(it.toString()) } }.toMutableMap()
-        val spec = EntitySpec.spec(record.kind) ?: return null
-        val root = spec[0].name
-        var changed = false
-        for ((field, value) in fields(record.kind, remoteRows, record.files)) {
-            val remoteClock = clockOf(field)
-            val localClock = clocks[field]
-            if (localClock != null && localClock >= remoteClock) continue
-            changed = true
-            clocks[field] = remoteClock
-            when {
-                field == FILES_FIELD -> files = record.files
-                field.startsWith("$root.") -> {
-                    val column = field.removePrefix("$root.")
-                    rows[root]?.firstOrNull()?.put(column, value ?: JSONObject.NULL)
+        return Local(content = content, unsent = state.digest.isEmpty(), files = state.files)
+    }
+
+    private fun consider(record: ChangeRecord, joining: Joining?): Considered {
+        val kind = record.kind
+        db.readEntity(kind, record.key)?.let { rows ->
+            if (inProgress(kind, rows)) {
+                return Considered.Parked("$kind is still running on this device", null)
+            }
+        }
+        if (record.deleted && kind == "ask_conversation" && db.isAnswering(record.key)) {
+            return Considered.Parked("an answer is still being written on this device", null)
+        }
+        val local = local(record, joining)
+        if (db.dirtySince(kind, record.key) != null) {
+            if (!local.adopted) {
+                return Considered.Parked("local changes not sent yet", null)
+            }
+            db.dropDirty(kind, record.key)
+        }
+        var own = local.content
+        val incoming = contentOf(record)
+        if (own != null && local.unsent && incoming != null) {
+            own = SyncMerge.agreeWhereEqual(kind, own, incoming)
+        }
+        var changed = local.content == null
+        var ahead = false
+        var conflict: Version? = null
+        val content = when {
+            own != null && incoming != null -> {
+                val joined = SyncMerge.join(kind, own, incoming)
+                changed = joined.changed
+                ahead = joined.ahead
+                conflict = joined.conflict
+                joined.version
+            }
+            own != null -> {
+                changed = false
+                own
+            }
+            else -> incoming
+        }
+        // 正在加入、本机原来就有的:别处的删除不算。
+        val keepsOwn = local.unsent && joining?.keepsOwn() == true
+        val tombstone = listOfNotNull(
+            record.clock.takeIf { record.deleted && !keepsOwn },
+            local.tombstone,
+        ).maxOrNull()
+        val alive = content != null && (tombstone == null || content.clock > tombstone)
+        keepConflictCopy(record.key, conflict?.takeIf { alive })
+        val target = if (tombstone != null && !alive) {
+            val kept = content?.takeIf { EntitySpec.keepsDeletedContent(kind) }
+            if (local.tombstone != null) {
+                if (changed || local.tombstone != tombstone) {
+                    recordState(kind, record.key, kept, deleted = true, clock = tombstone, unsent = false)
                 }
-                else -> rows[field] = remoteRows[field] ?: emptyList()
+                return Considered.Stale
+            }
+            Target(kept, deleted = true, clock = tombstone, unsent = false)
+        } else {
+            if (content == null) return Considered.Stale
+            if (!changed && local.tombstone == null) {
+                if (local.adopted) {
+                    recordState(kind, record.key, content, deleted = false, clock = content.clock, unsent = ahead || keepsOwn)
+                }
+                return Considered.Stale
+            }
+            Target(content, deleted = false, clock = content.clock, unsent = local.unsent && (ahead || keepsOwn))
+        }
+        if (!target.deleted) {
+            val parent = target.content?.let { parentOf(kind, it.rows) }
+            if (parent != null && !db.parentExists(parent)) {
+                return Considered.Parked(waitingFor(parent), parent)
             }
         }
-        if (!changed) return null
-        val clock = maxOf(clocks.values.maxOrNull() ?: "", liveState.clock)
-        return Target(rows, files, clocks, clock)
+        return apply(record, local.files, target)
     }
 
-    private fun apply(record: ChangeRecord, state: SyncEntityState?, target: Target): Considered {
-        val missing = target.files.filter { !SyncFiles.hasContent(db, dataRoot, it) && db.blobLocations(it.sha256).isEmpty() }
+    /** 两边同时改过的正文里没留在原处的那份,另存成一条笔记(已经有了就不动)。 */
+    private fun keepConflictCopy(original: String, loser: Version?) {
+        val (key, copy) = loser?.let { SyncMerge.conflictCopy(original, it) } ?: return
+        val kind = "book_note"
+        if (db.entityState(kind, key) != null || db.pendingRecord(kind, key) != null) return
+        val parent = parentOf(kind, copy.rows) ?: return
+        if (!db.parentExists(parent)) return
+        val update = updateOf(kind, key, copy, deleted = false, clock = copy.clock, unsent = true, announce = true)
+        db.applyEntity(update, localized(copy.rows))
+    }
+
+    private fun apply(record: ChangeRecord, known: List<Pair<String, String>>, target: Target): Considered {
+        val wanted = (target.content?.files ?: emptyList())
+            .filter { !SyncFiles.localOnlyFile(record.kind, record.key, it.path) }
+        fun knownHere(file: SyncFileEntry): Boolean = known.any { it.first == file.path && it.second == file.sha256 }
+        val missing = wanted.filter {
+            !SyncFiles.hasContent(db, dataRoot, it) && !knownHere(it) && db.blobLocations(it.sha256).isEmpty()
+        }
         if (missing.isNotEmpty()) {
-            return Considered.Parked("waiting for ${missing.size} file(s), e.g. ${missing[0].path}")
+            return Considered.Parked("waiting for ${missing.size} file(s), e.g. ${missing[0].path}", null)
         }
         var written = 0
-        for (file in target.files) {
+        for (file in wanted) {
             if (SyncFiles.hasContent(db, dataRoot, file)) continue
-            val checked = SyncFiles.checkedRelative(file.path)
-                ?: return Considered.Rejected
+            val checked = SyncFiles.checkedRelative(file.path) ?: return Considered.Rejected
             val targetPath = File(dataRoot, checked)
-            if (!fetch(file.sha256, targetPath)) {
-                return Considered.Parked("waiting for 1 file(s) to download, e.g. ${file.path}")
+            if (fetch(file.sha256, targetPath)) {
+                written += 1
+            } else if (!knownHere(file)) {
+                return Considered.Parked("waiting for 1 file(s) to download, e.g. ${file.path}", null)
             }
-            written += 1
         }
-        val files = target.files.mapNotNull { file ->
-            val checked = SyncFiles.checkedRelative(file.path) ?: return@mapNotNull null
-            SyncFiles.fileHash(db, dataRoot, File(dataRoot, checked))
+        val files = wanted.map { file ->
+            val checked = SyncFiles.checkedRelative(file.path)
+            val hashed = checked?.let { SyncFiles.fileHash(db, dataRoot, File(dataRoot, it)) }
+            hashed ?: file
         }
-        val localized = target.rows?.let { localized(it) }
-        val refs = files.map { it.path to it.sha256 }
-        val digest = if (target.rows != null) digestOf(target.rows, files) else ""
-        val baseJson = target.rows?.let { Json.canonical(ChangeRecord.rowsToJson(it)) } ?: ""
-        val outcome = db.applyEntity(
-            SyncEntityUpdate(
-                record.kind, record.key, target.clock, target.rows == null, digest, baseJson,
-                JSONObject(target.clocks as Map<*, *>).toString(), refs,
-            ),
-            localized,
-        )
-        if (outcome is ApplyOutcome.MissingParent) {
-            return Considered.Parked("waiting for a related item: ${outcome.reason}")
+        val content = target.content?.copy(files = files)
+        val localized = content?.rows?.takeIf { !target.deleted }?.let { localized(it) }
+        val update = updateOf(record.kind, record.key, content, target.deleted, target.clock, target.unsent)
+        when (val outcome = db.applyEntity(update, localized)) {
+            is ApplyOutcome.Applied -> {}
+            is ApplyOutcome.MissingParent ->
+                return Considered.Parked("waiting for a related item: ${outcome.reason}", null)
+            is ApplyOutcome.ChangedLocally ->
+                return Considered.Parked("local changes not sent yet", null)
+            is ApplyOutcome.Refused ->
+                return Considered.Parked("this version of the app cannot store it: ${outcome.reason}", null)
+        }
+        if (target.deleted && (record.kind == "document" || record.kind == "ask_conversation")) {
+            buryOrphans()
         }
         val keep = files.map { it.path }.toSet()
         var removed = 0
-        for ((oldPath, _) in state?.files ?: emptyList()) {
-            if (oldPath in keep || db.fileShared(oldPath, record.kind, record.key)) continue
+        for ((oldPath, _) in known) {
+            if (oldPath in keep || SyncFiles.localOnlyFile(record.kind, record.key, oldPath) ||
+                db.fileShared(oldPath, record.kind, record.key)
+            ) {
+                continue
+            }
             SyncFiles.removeFile(dataRoot, oldPath)
             removed += 1
         }
-        if (target.rows == null) {
+        if (target.deleted) {
             val dir = when (record.kind) {
                 "job" -> File(File(dataRoot, "jobs"), record.key)
                 "document" -> File(File(dataRoot, "documents"), record.key)
                 "upload" -> File(File(dataRoot, "uploads"), record.key)
-                "calculation" -> File(File(dataRoot, "agent-calculations"), record.key)
-                "operation" -> File(File(dataRoot, "operations"), record.key)
                 else -> null
             }
             if (dir != null && dir.isDirectory) dir.deleteRecursively()
         }
-        return Considered.Applied(target.rows == null, written, removed)
+        return Considered.Applied(target.deleted, written, removed)
     }
 
     private fun fetch(sha256: String, target: File): Boolean {
@@ -648,6 +947,8 @@ class SyncEngine(
             if (now - Hlc.isoMs(last) < policy.everyMs) return
         }
         db.stateSet(STATE_MAINTAINED_AT, isoNow())
+        val cutoff = (now - policy.keepDeletedMs).coerceAtLeast(0)
+        db.pruneDead("%013d".format(cutoff))
         var state = initialState
         var upgraded = formatVersion >= SyncStore.SYNC_FORMAT_VERSION
         fun upgrade() {
@@ -876,6 +1177,8 @@ class SyncEngine(
         const val STATE_BASE_PREFIX = "base:"
         const val STATE_DEVICE_WRITTEN = "device_written"
         const val STATE_MAINTAINED_AT = "maintained_at"
+        const val STATE_SCHEMA = "schema_version"
+        const val STATE_REJOIN_AFTER_RESTORE = "rejoin_after_restore"
         const val SEGMENT_RECORDS = 200
         const val PACK_BYTES = 32L shl 20
         const val FILES_FIELD = "\$files"
@@ -892,34 +1195,31 @@ class SyncEngine(
             emptyMap()
         }
 
-        /** 还没结束的:任务在排队或运行、AI 计算没算完、AI 改文档还没出结果。不发。 */
+        /** 还没结束的:任务在排队或运行、正在答的消息。不发,结束后会再发。 */
         fun inProgress(kind: String, rows: SyncRows): Boolean {
             fun root(table: String, column: String): String =
                 rows[table]?.firstOrNull()?.opt(column)?.takeIf { it != JSONObject.NULL }?.toString() ?: ""
             return when (kind) {
-                "job" -> root("jobs", "status_json") !in setOf("\"succeeded\"", "\"failed\"", "\"canceled\"")
-                "calculation" -> root("agent_calculation_runs", "status") !in setOf("completed", "failed")
-                "operation" -> root("document_operations", "status") !in
-                    setOf("result_ready", "committed", "failed", "cancelled")
+                "job" -> {
+                    var status = root("jobs", "status")
+                    if (status.isEmpty()) status = root("jobs", "status_json").trim('"')
+                    status !in setOf("succeeded", "failed", "canceled")
+                }
+                "ask_message" -> root("ask_conversation_messages", "status") == "streaming"
                 else -> false
             }
         }
 
-        /** 实体的字段:(字段名, 值)。根表逐列,子表整表,外加文件清单。 */
-        fun fields(kind: String, rows: SyncRows, files: List<SyncFileEntry>): Map<String, Any?> {
-            val out = linkedMapOf<String, Any?>()
-            val spec = EntitySpec.spec(kind) ?: return out
-            val root = spec[0].name
-            rows[root]?.firstOrNull()?.let { row ->
-                for (column in row.keys()) out["$root.$column"] = row.get(column)
-            }
-            for (table in spec.drop(1)) {
-                out[table.name] = JSONArray().apply {
-                    (rows[table.name] ?: emptyList()).forEach { put(it) }
-                }
-            }
-            out[FILES_FIELD] = JSONArray().apply { files.forEach { put(it.toJson()) } }
-            return out
+        /** 实体的字段:(字段名, 值)。 */
+        fun fields(kind: String, rows: SyncRows, files: List<SyncFileEntry>): Map<String, Any?> =
+            SyncMerge.fields(kind, rows, files)
+
+        fun entriesOf(files: List<Pair<String, String>>): List<SyncFileEntry> =
+            files.map { SyncFileEntry(it.first, it.second, 0) }
+
+        fun waitingFor(parent: SyncParent?): String = when (parent) {
+            null -> "waiting for a related item"
+            else -> "waiting for its ${parent.first} ${parent.second}"
         }
     }
 }

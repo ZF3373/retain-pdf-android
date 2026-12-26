@@ -3,13 +3,17 @@
 Windows 论文翻译软件 [RetainPDF](https://github.com/ZF3373/retain-pdf) 的安卓平板 companion 应用:
 **通过与电脑版完全相同的网盘同步文件夹/协议同步数据**,在平板上阅读电脑翻译好的论文,并把阅读状态、收藏、改名、术语表等改动同步回电脑。
 
-Kotlin + Jetpack Compose 实现,平板横屏 NavigationRail 布局;minSdk 26(Android 8.0),targetSdk 35。
+Kotlin + Jetpack Compose 实现,界面参照电脑版(顶部胶囊导航 + 底部悬浮坞、五套皮肤);minSdk 26(Android 8.0),targetSdk 35。
+
+**v0.2.0 起兼容电脑版最新同步格式 8**(上游 [wxyhgk/retain-pdf](https://github.com/wxyhgk/retain-pdf)):
+书拆成条目 + 明细表、任务状态纯文本 + 阶段历史、标签/关系、笔记与高亮、AI 对话/消息/记忆同步。
+v0.1.0 老库覆盖安装后**自动迁移**(收藏转成笔记条目、旧同步记账改写),坚果云等旧格式(2–7)同步文件夹连上后自动升到 8,与最新电脑版继续互通。
 
 ## 功能
 
 - **书架**:封面网格、搜索、未读/在读/读完筛选;导入本地 PDF(编号规则与电脑版一致,document_id = 内容 sha256)
 - **阅读器**:译文 / 原文·译文双栏对照(同步翻页)/ 原文三种模式,PdfRenderer 渲染、捏合缩放、页码跳转、选段收藏
-- **整理**:合集、收藏(带笔记)、术语表编辑;AI 对话记录只读查看
+- **整理**:合集、收藏(即笔记条目,与电脑版笔记同步)、术语表编辑;AI 对话记录只读查看
 - **同步**:与电脑版同一同步文件夹,两种接入方式(见下);60 秒自动一轮 + 立即同步;显示其它设备、等待区、上次结果
 - 翻译本身请在电脑版进行(需要 OCR 与排版引擎),平板负责阅读与整理
 
@@ -35,7 +39,7 @@ Kotlin + Jetpack Compose 实现,平板横屏 NavigationRail 布局;minSdk 26(And
 
 ### 同步协议兼容性
 
-完整移植电脑版 v3 同步协议(format.json / devices/<id>/changes JSONL 段 + pack 文件、HLC 混合逻辑时钟逐字段合并、删除记录、等待区重试、段压缩整理、路径令牌改写、缓存排除),Kotlin 实现与 Rust 原版引擎**双向互通**,详见测试。
+完整移植电脑版**格式 8** 同步协议(format.json / devices/<id>/changes JSONL 段 + pack 文件、HLC 混合逻辑时钟逐字段合并、笔记正文冲突副本、删除记录、软外键置空补回、等待区重试、段压缩整理、路径令牌改写、缓存排除、90 天清理),兼容读取格式 2–7 的旧文件夹并自动升级。Kotlin 实现与 Rust 原版引擎**双向互通**,详见测试。
 
 ## 构建
 
@@ -56,11 +60,12 @@ gradle -p retain-pdf-android :app:assembleRelease
 gradle -p retain-pdf-android :app:testDebugUnitTest
 ```
 
-21 项测试:
+33 项测试:
 
-- `SyncKotlinTest`(11):纯 Kotlin 双设备互通(合并、删除、整理、等待区等)
-- `InteropTest`(8):Kotlin ↔ **Rust 原版 SyncEngine** 经同一文件夹双向互通(整书到达、路径改写、缓存排除、字段合并、删除复活、压缩互读、术语表)
+- `SyncKotlinTest`(18):纯 Kotlin 双设备互通(合并、删除、整理、等待区、笔记冲突副本、对话/消息等)
+- `InteropTest`(11):Kotlin ↔ **Rust 原版 SyncEngine** 经同一文件夹双向互通(整书到达、路径改写、缓存排除、字段合并、删除复活、压缩互读、术语表、笔记/高亮/对话/记忆)
 - `WebDavInteropTest`(2):Kotlin ↔ Rust 经真实 HTTP WebDAV 互通、错误密码报错
+- `LegacyUpgradeTest`(2):v0.1.0 老库原地迁移(幂等)、升级后与最新 Rust 引擎互通
 
 Rust 对照工具在 `tools/interop-check`(path 依赖原版源码仓库,构建方法见其 README;未构建时互通测试自动跳过,11 项纯 Kotlin 测试不受影响)。
 `tools/smoke/` 是模拟器端到端冒烟脚本(造电脑版数据 → 本机 WebDAV → 平板同步 → 阅读器截图)。
@@ -71,9 +76,9 @@ Rust 对照工具在 `tools/interop-check`(path 依赖原版源码仓库,构建�
 app/src/main/java/com/retainpdf/android/
   core/sync/    同步协议(HLC、SyncDb、SyncStore、SyncEngine、Folder/WebDAV/SAF 后端)
   core/db/      SQL 抽象(测试用 JDBC,真机用 Android SQLite)
-  data/         AppDatabase、Library(书/合集/收藏/术语表 CRUD)、Schema(与电脑版列集一致)
+  data/         AppDatabase、Library(书/合集/笔记/术语表 CRUD)、Schema(与电脑版 v56 列集一致)、Migrations(v0.1.0 老库升级)
   sync/         SyncManager(设置、60s 循环、状态)
-  ui/           Compose 界面(书架/阅读器/合集/收藏/术语表/对话/同步)
+  ui/           Compose 界面(书架/阅读器/合集/收藏/术语表/对话/设置,参照电脑版样式)
 ```
 
 ## 限制

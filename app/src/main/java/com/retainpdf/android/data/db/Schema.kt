@@ -1,11 +1,15 @@
 package com.retainpdf.android.data.db
 
 /**
- * 与电脑版 retainpdf-db 相同的表结构(同步涉及的全部表 + 记账表)。
- * 电脑版迁移 v01–v29 的最终形态;这里直接建最终列集,语义一致:
+ * 与电脑版 retainpdf-db 相同的表结构(同步涉及的全部表)。
+ * 电脑版 v36–v56 迁移后的形态(同步格式 8):书是「条目 library_items + 明细表」,
+ * 笔记、高亮也是条目;任务状态存纯文本;阅读页的对话、消息、记忆各自成表。
  * 同步按「两边都有的列」取值,多余的列忽略、缺的列用默认值。
  */
 object Schema {
+    /** 本机表结构的版本(记在 sync_state 的 schema_version,升级后重放等待区)。 */
+    const val SCHEMA_VERSION = 56
+
     val CREATE_STATEMENTS: List<String> = listOf(
         """
         CREATE TABLE IF NOT EXISTS uploads (
@@ -21,10 +25,189 @@ object Schema {
         )
         """.trimIndent(),
         """
+        CREATE TABLE IF NOT EXISTS library_items (
+            item_id TEXT PRIMARY KEY,
+            item_type TEXT NOT NULL CHECK (item_type IN ('reference', 'note', 'annotation') OR item_type LIKE 'plugin:%'),
+            parent_item_id TEXT REFERENCES library_items(item_id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT,
+            owner_user_id TEXT NOT NULL DEFAULT 'local'
+        )
+        """.trimIndent(),
+        "CREATE INDEX IF NOT EXISTS idx_library_items_created ON library_items(created_at DESC)",
+        """
+        CREATE TABLE IF NOT EXISTS item_references (
+            item_id TEXT PRIMARY KEY REFERENCES library_items(item_id) ON DELETE CASCADE,
+            csl_type TEXT NOT NULL DEFAULT 'document',
+            title TEXT NOT NULL DEFAULT '',
+            title_source TEXT NOT NULL DEFAULT 'filename',
+            title_locked INTEGER NOT NULL DEFAULT 0 CHECK (title_locked IN (0, 1)),
+            title_suggestion_id TEXT,
+            short_title TEXT NOT NULL DEFAULT '',
+            issued TEXT NOT NULL DEFAULT '',
+            year INTEGER,
+            container_title TEXT NOT NULL DEFAULT '',
+            volume TEXT NOT NULL DEFAULT '',
+            issue TEXT NOT NULL DEFAULT '',
+            pages TEXT NOT NULL DEFAULT '',
+            publisher TEXT NOT NULL DEFAULT '',
+            doi TEXT NOT NULL DEFAULT '',
+            isbn TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL DEFAULT '',
+            language TEXT NOT NULL DEFAULT '',
+            abstract TEXT NOT NULL DEFAULT '',
+            extra_csl_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(extra_csl_json))
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS item_creators (
+            item_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            role TEXT NOT NULL DEFAULT 'author',
+            family TEXT NOT NULL DEFAULT '',
+            given TEXT NOT NULL DEFAULT '',
+            literal TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(item_id, position)
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS item_files (
+            file_id TEXT PRIMARY KEY,
+            source_filename TEXT NOT NULL,
+            page_count INTEGER NOT NULL DEFAULT 0,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            active_job_id TEXT,
+            reading_status TEXT NOT NULL DEFAULT 'unread',
+            added_at TEXT NOT NULL,
+            last_opened_at TEXT,
+            updated_at TEXT NOT NULL,
+            item_id TEXT REFERENCES library_items(item_id) ON DELETE CASCADE,
+            chosen_version_id TEXT REFERENCES translation_versions(version_id) ON DELETE SET NULL
+        )
+        """.trimIndent(),
+        "CREATE INDEX IF NOT EXISTS idx_item_files_added ON item_files(added_at DESC)",
+        """
+        CREATE TABLE IF NOT EXISTS item_title_suggestions (
+            suggestion_id TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            source_job_id TEXT,
+            artifact_sha256 TEXT NOT NULL,
+            fields_json TEXT NOT NULL DEFAULT '["title"]',
+            candidates_json TEXT NOT NULL,
+            selected_title TEXT NOT NULL,
+            generation_method TEXT NOT NULL DEFAULT 'deterministic',
+            needs_ai_review INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'completed',
+            applied_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS tags (
+            tag_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            color TEXT NOT NULL DEFAULT '' CHECK (color = '' OR (length(color) = 7 AND color GLOB '#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL DEFAULT 'local'
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS item_tags (
+            item_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            tag_id TEXT NOT NULL REFERENCES tags(tag_id) ON DELETE CASCADE,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY(item_id, tag_id)
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS item_relations (
+            subject_item_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            relation TEXT NOT NULL CHECK (relation IN ('related', 'cites', 'derived_from')),
+            object_item_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(subject_item_id, relation, object_item_id),
+            CHECK (subject_item_id <> object_item_id)
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS item_notes (
+            item_id TEXT PRIMARY KEY REFERENCES library_items(item_id) ON DELETE CASCADE,
+            file_id TEXT NOT NULL REFERENCES item_files(file_id) ON DELETE CASCADE,
+            pane TEXT NOT NULL CHECK (pane IN ('source', 'translated')),
+            page INTEGER NOT NULL CHECK (page >= 1),
+            translation_version_id TEXT REFERENCES translation_versions(version_id) ON DELETE SET NULL,
+            block_id TEXT,
+            point_x REAL CHECK (point_x IS NULL OR (point_x >= 0 AND point_x <= 1)),
+            point_y REAL CHECK (point_y IS NULL OR (point_y >= 0 AND point_y <= 1)),
+            quote_exact TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL,
+            source_conversation_id TEXT REFERENCES ask_conversations(conversation_id) ON DELETE SET NULL,
+            source_message_id TEXT REFERENCES ask_conversation_messages(message_id) ON DELETE SET NULL,
+            important INTEGER NOT NULL DEFAULT 0 CHECK (important IN (0, 1)),
+            CHECK ((point_x IS NULL) = (point_y IS NULL))
+        )
+        """.trimIndent(),
+        "CREATE INDEX IF NOT EXISTS idx_item_notes_file ON item_notes(file_id, page)",
+        """
+        CREATE TABLE IF NOT EXISTS item_annotations (
+            item_id TEXT PRIMARY KEY REFERENCES library_items(item_id) ON DELETE CASCADE,
+            file_id TEXT NOT NULL REFERENCES item_files(file_id) ON DELETE CASCADE,
+            annotation_type TEXT NOT NULL CHECK (annotation_type IN ('highlight')),
+            color TEXT NOT NULL CHECK (color IN ('yellow')),
+            pane TEXT NOT NULL CHECK (pane IN ('source', 'translated')),
+            page INTEGER NOT NULL CHECK (page >= 1),
+            translation_version_id TEXT REFERENCES translation_versions(version_id) ON DELETE SET NULL,
+            block_id TEXT,
+            rects_json TEXT NOT NULL,
+            sort_y REAL NOT NULL CHECK (sort_y >= 0 AND sort_y <= 1),
+            quote_exact TEXT NOT NULL DEFAULT '',
+            important INTEGER NOT NULL DEFAULT 0 CHECK (important IN (0, 1))
+        )
+        """.trimIndent(),
+        "CREATE INDEX IF NOT EXISTS idx_item_annotations_file ON item_annotations(file_id, page)",
+        """
+        CREATE TABLE IF NOT EXISTS item_note_versions (
+            seq INTEGER PRIMARY KEY,
+            item_id TEXT NOT NULL REFERENCES item_notes(item_id) ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            replaced_at TEXT NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS translation_versions (
+            version_id TEXT PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES item_files(file_id) ON DELETE CASCADE,
+            base_version_id TEXT,
+            origin TEXT NOT NULL DEFAULT '',
+            label TEXT NOT NULL DEFAULT '',
+            hidden_at TEXT,
+            created_at TEXT NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS collections (
+            collection_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            parent_id TEXT REFERENCES collections(collection_id) ON DELETE SET NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            owner_user_id TEXT NOT NULL DEFAULT 'local'
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS collection_items (
+            collection_id TEXT NOT NULL REFERENCES collections(collection_id) ON DELETE CASCADE,
+            item_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY(collection_id, item_id)
+        )
+        """.trimIndent(),
+        """
         CREATE TABLE IF NOT EXISTS jobs (
             job_id TEXT PRIMARY KEY,
-            workflow TEXT NOT NULL,
-            status_json TEXT NOT NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             started_at TEXT,
@@ -40,12 +223,18 @@ object Schema {
             progress_total INTEGER,
             log_tail_json TEXT NOT NULL,
             result_json TEXT,
-            runtime_json TEXT,
             failure_json TEXT,
             document_id TEXT,
             run_generation INTEGER NOT NULL DEFAULT 0,
             worker_identity TEXT,
-            owner_user_id TEXT NOT NULL DEFAULT 'local'
+            owner_user_id TEXT NOT NULL DEFAULT 'local',
+            status TEXT NOT NULL DEFAULT 'queued',
+            workflow TEXT NOT NULL DEFAULT 'book',
+            parent_job_id TEXT REFERENCES jobs(job_id) ON DELETE SET NULL,
+            stage_entered_at TEXT,
+            last_error_at TEXT,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            last_retry_at TEXT
         )
         """.trimIndent(),
         "CREATE INDEX IF NOT EXISTS idx_jobs_updated_at ON jobs(updated_at DESC)",
@@ -77,6 +266,21 @@ object Schema {
         )
         """.trimIndent(),
         "CREATE INDEX IF NOT EXISTS idx_job_artifact_entries_job_id ON job_artifact_entries(job_id)",
+        """
+        CREATE TABLE IF NOT EXISTS job_stage_history (
+            job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            stage TEXT NOT NULL,
+            detail TEXT,
+            enter_at TEXT NOT NULL,
+            exit_at TEXT,
+            duration_ms INTEGER,
+            terminal_status TEXT,
+            progress_current INTEGER,
+            progress_total INTEGER,
+            PRIMARY KEY(job_id, seq)
+        )
+        """.trimIndent(),
         """
         CREATE TABLE IF NOT EXISTS events (
             job_id TEXT NOT NULL,
@@ -117,221 +321,75 @@ object Schema {
         """.trimIndent(),
         "CREATE INDEX IF NOT EXISTS idx_glossaries_updated_at ON glossaries(updated_at DESC)",
         """
-        CREATE TABLE IF NOT EXISTS documents (
-            document_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL DEFAULT '',
-            authors_json TEXT NOT NULL DEFAULT '[]',
-            year INTEGER,
-            doi TEXT NOT NULL DEFAULT '',
-            source_filename TEXT NOT NULL,
-            page_count INTEGER NOT NULL DEFAULT 0,
-            bytes INTEGER NOT NULL DEFAULT 0,
-            active_job_id TEXT,
-            reading_status TEXT NOT NULL DEFAULT 'unread',
-            added_at TEXT NOT NULL,
-            last_opened_at TEXT,
-            updated_at TEXT NOT NULL,
-            active_version_id TEXT,
-            owner_user_id TEXT NOT NULL DEFAULT 'local'
-        )
-        """.trimIndent(),
-        "CREATE INDEX IF NOT EXISTS idx_documents_added_at ON documents(added_at DESC)",
-        """
-        CREATE TABLE IF NOT EXISTS favorites (
-            favorite_id TEXT PRIMARY KEY,
-            document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
-            job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE RESTRICT,
-            page_idx INTEGER NOT NULL,
-            block_id TEXT NOT NULL,
-            char_start INTEGER,
-            char_end INTEGER,
-            kind TEXT NOT NULL DEFAULT 'sentence',
-            quote_text TEXT NOT NULL,
-            translated_quote_text TEXT NOT NULL DEFAULT '',
-            note TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            asset_id TEXT NOT NULL DEFAULT '',
-            rect_json TEXT NOT NULL DEFAULT ''
-        )
-        """.trimIndent(),
-        "CREATE INDEX IF NOT EXISTS idx_favorites_document ON favorites(document_id, page_idx)",
-        """
-        CREATE TABLE IF NOT EXISTS collections (
-            collection_id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            parent_id TEXT REFERENCES collections(collection_id) ON DELETE SET NULL,
-            sort_order INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            owner_user_id TEXT NOT NULL DEFAULT 'local'
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS collection_documents (
-            collection_id TEXT NOT NULL REFERENCES collections(collection_id) ON DELETE CASCADE,
-            document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
-            added_at TEXT NOT NULL,
-            PRIMARY KEY(collection_id, document_id)
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS assets (
-            asset_id TEXT PRIMARY KEY,
-            mime TEXT NOT NULL,
-            bytes INTEGER NOT NULL,
-            width INTEGER,
-            height INTEGER,
-            created_at TEXT NOT NULL
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS ai_conversations (
+        CREATE TABLE IF NOT EXISTS ask_conversations (
             conversation_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL CHECK (kind IN ('main', 'side')),
+            parent_id TEXT REFERENCES ask_conversations(conversation_id) ON DELETE CASCADE,
+            forked_from_message_id TEXT REFERENCES ask_conversation_messages(message_id) ON DELETE SET NULL,
+            status TEXT NOT NULL CHECK (status IN ('open', 'closed', 'archived')),
             title TEXT NOT NULL DEFAULT '',
-            document_id TEXT REFERENCES documents(document_id) ON DELETE SET NULL,
+            summary TEXT,
+            document_id TEXT REFERENCES item_files(file_id) ON DELETE SET NULL,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            head_id TEXT NOT NULL DEFAULT '',
-            agent_runtime_id TEXT NOT NULL DEFAULT '',
-            agent_session_cursor TEXT NOT NULL DEFAULT '',
-            agent_session_revision INTEGER NOT NULL DEFAULT 0,
-            agent_session_updated_at TEXT NOT NULL DEFAULT ''
+            closed_at TEXT,
+            CHECK ((kind = 'main') = (parent_id IS NULL)),
+            CHECK (kind = 'side' OR status IN ('open', 'archived'))
         )
         """.trimIndent(),
-        "CREATE INDEX IF NOT EXISTS idx_ai_conversations_updated ON ai_conversations(updated_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_ask_conversations_updated ON ask_conversations(updated_at DESC)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_ask_conversations_one_open_main ON ask_conversations(COALESCE(document_id, '')) WHERE kind = 'main' AND status = 'open'",
+        "CREATE INDEX IF NOT EXISTS idx_ask_conversations_main_document ON ask_conversations(document_id, status) WHERE kind = 'main'",
         """
-        CREATE TABLE IF NOT EXISTS ai_messages (
+        CREATE TABLE IF NOT EXISTS ask_conversation_messages (
             message_id TEXT PRIMARY KEY,
-            conversation_id TEXT NOT NULL REFERENCES ai_conversations(conversation_id) ON DELETE CASCADE,
-            seq INTEGER NOT NULL,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            citations_json TEXT NOT NULL DEFAULT '[]',
-            tool_trace_json TEXT NOT NULL DEFAULT '[]',
-            model TEXT NOT NULL DEFAULT '',
+            conversation_id TEXT NOT NULL REFERENCES ask_conversations(conversation_id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL CHECK (seq >= 1),
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'side_summary')),
+            text TEXT NOT NULL,
+            thought TEXT,
+            usage_json TEXT,
+            agent_id TEXT,
+            side_conversation_id TEXT REFERENCES ask_conversations(conversation_id) ON DELETE SET NULL,
+            document_id TEXT REFERENCES item_files(file_id) ON DELETE SET NULL,
+            job_id TEXT,
+            version_id TEXT,
+            pane TEXT CHECK (pane IS NULL OR pane IN ('source', 'translated')),
+            page INTEGER CHECK (page IS NULL OR page >= 1),
+            selection_json TEXT,
+            client_message_id TEXT,
             created_at TEXT NOT NULL,
-            parent_id TEXT NOT NULL DEFAULT '',
-            finish_reason TEXT NOT NULL DEFAULT '',
+            superseded_at TEXT,
+            edited_from TEXT,
+            session_id TEXT,
+            extra_selections_json TEXT,
+            status TEXT NOT NULL DEFAULT 'complete' CHECK (status IN ('streaming', 'complete', 'cancelled', 'failed', 'interrupted')),
+            blocks_json TEXT,
+            error_json TEXT,
+            order_key TEXT,
+            UNIQUE(conversation_id, client_message_id),
             UNIQUE(conversation_id, seq)
         )
         """.trimIndent(),
-        "CREATE INDEX IF NOT EXISTS idx_ai_messages_parent ON ai_messages(conversation_id, parent_id)",
         """
-        CREATE TABLE IF NOT EXISTS document_operations (
-            operation_id TEXT PRIMARY KEY,
-            conversation_id TEXT REFERENCES ai_conversations(conversation_id) ON DELETE SET NULL,
-            request_message_id TEXT NOT NULL DEFAULT '',
-            document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
-            base_job_id TEXT NOT NULL,
-            base_version_id TEXT,
-            intent_summary TEXT NOT NULL,
-            status TEXT NOT NULL,
-            current_attempt INTEGER NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS document_operation_attempts (
-            operation_id TEXT NOT NULL REFERENCES document_operations(operation_id) ON DELETE CASCADE,
-            attempt INTEGER NOT NULL,
-            dispatch_id TEXT NOT NULL UNIQUE,
-            program_sha256 TEXT NOT NULL,
-            manifest_json TEXT NOT NULL,
-            state_json TEXT NOT NULL,
-            status TEXT NOT NULL,
-            dispatch_intent_at TEXT,
-            dispatch_receipt_json TEXT,
-            terminal_receipt_at TEXT,
-            candidate_pdf_sha256 TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            retry_idempotency_key TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY(operation_id, attempt)
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS document_operation_events (
-            operation_id TEXT NOT NULL REFERENCES document_operations(operation_id) ON DELETE CASCADE,
-            seq INTEGER NOT NULL,
-            attempt INTEGER NOT NULL,
-            ts TEXT NOT NULL,
-            event TEXT NOT NULL,
-            status TEXT NOT NULL,
-            payload_json TEXT NOT NULL DEFAULT '{}',
-            PRIMARY KEY(operation_id, seq)
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS document_versions (
-            version_id TEXT PRIMARY KEY,
-            document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
-            base_version_id TEXT REFERENCES document_versions(version_id) ON DELETE SET NULL,
-            operation_id TEXT NOT NULL UNIQUE REFERENCES document_operations(operation_id) ON DELETE CASCADE,
-            source_job_id TEXT NOT NULL DEFAULT '',
-            artifact_key TEXT NOT NULL,
-            content_sha256 TEXT NOT NULL,
-            status TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            committed_at TEXT
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS document_title_state (
-            document_id TEXT PRIMARY KEY REFERENCES documents(document_id) ON DELETE CASCADE,
-            source TEXT NOT NULL DEFAULT 'filename'
-                CHECK(source IN ('filename', 'pdf_metadata', 'ocr', 'ai', 'user')),
-            locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0, 1)),
-            suggestion_id TEXT,
-            updated_at TEXT NOT NULL
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS document_metadata_suggestions (
-            suggestion_id TEXT PRIMARY KEY,
-            document_id TEXT NOT NULL REFERENCES documents(document_id) ON DELETE CASCADE,
+        CREATE TABLE IF NOT EXISTS ask_memories (
+            memory_id TEXT PRIMARY KEY,
+            scope TEXT NOT NULL CHECK (scope IN ('user', 'book')),
+            document_id TEXT REFERENCES item_files(file_id) ON DELETE CASCADE,
+            category TEXT NOT NULL CHECK (category IN ('preference', 'background', 'style', 'progress', 'term', 'conclusion', 'other')),
+            text TEXT NOT NULL CHECK (length(trim(text)) > 0),
+            status TEXT NOT NULL CHECK (status IN ('active', 'superseded', 'deleted')),
+            superseded_by TEXT REFERENCES ask_memories(memory_id) ON DELETE SET NULL,
+            origin TEXT NOT NULL CHECK (origin IN ('agent', 'user')),
+            agent_id TEXT,
+            source_conversation_id TEXT REFERENCES ask_conversations(conversation_id) ON DELETE SET NULL,
+            source_message_id TEXT REFERENCES ask_conversation_messages(message_id) ON DELETE SET NULL,
             source_job_id TEXT,
-            artifact_sha256 TEXT NOT NULL,
-            fields_json TEXT NOT NULL DEFAULT '["title"]',
-            candidates_json TEXT NOT NULL,
-            selected_title TEXT NOT NULL,
-            generation_method TEXT NOT NULL DEFAULT 'deterministic',
-            needs_ai_review INTEGER NOT NULL DEFAULT 0 CHECK(needs_ai_review IN (0, 1)),
-            status TEXT NOT NULL DEFAULT 'completed' CHECK(status IN ('completed', 'applied')),
-            applied_at TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS agent_calculation_runs (
-            calculation_id TEXT PRIMARY KEY,
-            conversation_id TEXT NOT NULL REFERENCES ai_conversations(conversation_id) ON DELETE CASCADE,
-            request_message_id TEXT NOT NULL DEFAULT '',
-            document_id TEXT,
-            job_id TEXT,
-            tool_name TEXT NOT NULL,
-            tool_call_id TEXT NOT NULL DEFAULT '',
-            input_refs_json TEXT NOT NULL,
-            input_sha256 TEXT NOT NULL,
-            status TEXT NOT NULL CHECK(status IN ('running', 'completed', 'failed')),
-            result_summary TEXT,
-            failure_summary TEXT,
+            source_page INTEGER CHECK (source_page IS NULL OR source_page >= 1),
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            finished_at TEXT
-        )
-        """.trimIndent(),
-        """
-        CREATE TABLE IF NOT EXISTS agent_calculation_artifacts (
-            artifact_id TEXT PRIMARY KEY,
-            calculation_id TEXT NOT NULL REFERENCES agent_calculation_runs(calculation_id) ON DELETE CASCADE,
-            kind TEXT NOT NULL,
-            sha256 TEXT NOT NULL,
-            relative_path TEXT NOT NULL,
-            mime_type TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0),
-            created_at TEXT NOT NULL
+            deleted_at TEXT,
+            CHECK ((scope = 'book') = (document_id IS NOT NULL))
         )
         """.trimIndent(),
         """

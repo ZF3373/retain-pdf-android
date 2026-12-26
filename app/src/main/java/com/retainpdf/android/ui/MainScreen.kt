@@ -4,63 +4,71 @@ import android.content.Intent
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Chat
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.LibraryBooks
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.retainpdf.android.R
 import com.retainpdf.android.data.BookRow
 
-private enum class Tab(val label: String) {
-    LIBRARY("书架"), COLLECTIONS("合集"), FAVORITES("收藏"), GLOSSARIES("术语表"), CONVERSATIONS("AI 对话"), SYNC("同步"),
+private enum class Tab(val key: String, val label: String) {
+    LIBRARY("library", "图书馆"),
+    COLLECTIONS("categories", "合集"),
+    FAVORITES("favorites", "收藏"),
+    GLOSSARIES("glossaries", "术语表"),
+    CONVERSATIONS("ask", "AI 问答"),
+    SETTINGS("settings", "设置"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 主页布局照搬电脑版 AppTopBar + AppBottomBar:
+ * 顶栏透明——logo 左、白底 pill 分栏居中;添加/搜索/任务/设置收成底部一条居中玻璃浮动栏。
+ * 平板宽度充裕,分栏放前四个主 tab;术语表/设置/同步走浮动栏与更多入口。
+ */
 @Composable
 fun MainScreen(vm: AppViewModel) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableStateOf(Tab.LIBRARY) }
     var readerBook by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<BookRow?>(null) }
@@ -71,6 +79,7 @@ fun MainScreen(vm: AppViewModel) {
     val importing by vm.importing.collectAsState()
     val syncStatus by vm.sync.status.collectAsState()
     val context = LocalContext.current
+    val skin = LocalRetainColors.current
 
     LaunchedEffect(toast) {
         toast?.let {
@@ -97,69 +106,49 @@ fun MainScreen(vm: AppViewModel) {
         return
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            TopAppBar(
-                title = {
-                    if (tab == Tab.LIBRARY.ordinal) {
-                        OutlinedTextField(
-                            value = search,
-                            onValueChange = {
-                                search = it
-                                vm.updateSearch(it)
-                            },
-                            placeholder = { Text("搜索书名或文件名") },
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
-                            singleLine = true,
-                            modifier = Modifier.width(420.dp),
-                        )
-                    } else {
-                        Text(Tab.entries[tab].label)
-                    }
-                },
-                actions = {
-                    if (importing) {
-                        CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).width(24.dp), strokeWidth = 2.dp)
-                    } else {
-                        IconButton(onClick = { pdfPicker.launch(arrayOf("application/pdf")) }) {
-                            Icon(Icons.Default.FileUpload, "导入 PDF")
-                        }
-                    }
-                    IconButton(onClick = { tab = Tab.SYNC.ordinal }) {
-                        BadgedBox(badge = {
-                            if (syncStatus.running) Badge { Text("…") }
-                            else if (syncStatus.pendingTotal > 0) Badge { Text(syncStatus.pendingTotal.toString()) }
-                        }) {
-                            Icon(Icons.Default.CloudSync, "同步")
-                        }
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Row(Modifier.fillMaxSize().padding(padding)) {
-            NavigationRail {
-                Tab.entries.forEachIndexed { index, entry ->
-                    NavigationRailItem(
-                        selected = tab == index,
-                        onClick = { tab = index },
-                        icon = {
-                            when (entry) {
-                                Tab.LIBRARY -> Icon(Icons.Default.LibraryBooks, entry.label)
-                                Tab.COLLECTIONS -> Icon(Icons.Default.Folder, entry.label)
-                                Tab.FAVORITES -> Icon(Icons.Default.Bookmark, entry.label)
-                                Tab.GLOSSARIES -> Icon(Icons.Default.MenuBook, entry.label)
-                                Tab.CONVERSATIONS -> Icon(Icons.Default.Chat, entry.label)
-                                Tab.SYNC -> Icon(Icons.Default.CloudSync, entry.label)
-                            }
-                        },
-                        label = { Text(entry.label) },
+    Box(Modifier.fillMaxSize().background(skin.bg)) {
+        Column(Modifier.fillMaxSize()) {
+            // ---- 顶栏:logo 左 + pill 分栏居中(透明,浮在灰底上) ----
+            Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
+                Row(
+                    Modifier.align(Alignment.CenterStart),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_brand_mark), null,
+                        Modifier.size(26.dp), tint = skin.ink,
+                    )
+                    Text(
+                        "RetainPDF",
+                        fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                        color = skin.ink, letterSpacing = (-0.4).sp,
+                    )
+                }
+                RetainPillTabs(
+                    tabs = listOf(
+                        RetainTab(Tab.LIBRARY.key, Tab.LIBRARY.label, RetainIcons.Library),
+                        RetainTab(Tab.COLLECTIONS.key, Tab.COLLECTIONS.label, RetainIcons.Layers),
+                        RetainTab(Tab.FAVORITES.key, Tab.FAVORITES.label, RetainIcons.Bookmark),
+                        RetainTab(Tab.GLOSSARIES.key, Tab.GLOSSARIES.label, RetainIcons.Glossary),
+                        RetainTab(Tab.CONVERSATIONS.key, Tab.CONVERSATIONS.label, RetainIcons.Sparkles),
+                    ),
+                    active = tab.key,
+                    onChange = { key -> tab = Tab.entries.first { it.key == key } },
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                if (tab == Tab.SETTINGS) {
+                    Text(
+                        "设置",
+                        Modifier.align(Alignment.CenterEnd),
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
                     )
                 }
             }
-            Box(Modifier.fillMaxSize()) {
-                when (Tab.entries[tab]) {
+
+            // ---- 内容 ----
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when (tab) {
                     Tab.LIBRARY -> LibraryScreen(
                         vm,
                         onOpenBook = { readerBook = it },
@@ -169,15 +158,87 @@ fun MainScreen(vm: AppViewModel) {
                     )
                     Tab.COLLECTIONS -> CollectionsScreen(vm, onOpenCollection = { collectionId ->
                         vm.updateCollectionFilter(collectionId)
-                        tab = Tab.LIBRARY.ordinal
+                        tab = Tab.LIBRARY
                     })
                     Tab.FAVORITES -> FavoritesScreen(vm, onOpenBook = { readerBook = it })
                     Tab.GLOSSARIES -> GlossariesScreen(vm)
                     Tab.CONVERSATIONS -> ConversationsScreen(vm)
-                    Tab.SYNC -> SyncScreen(vm)
+                    Tab.SETTINGS -> SettingsScreen(vm, onBack = { tab = Tab.LIBRARY })
                 }
             }
         }
+
+        // ---- 底部三合一浮动栏:添加(左) + 搜索(中) + 同步/设置(右) ----
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp)
+                .shadow(18.dp, CircleShape, ambientColor = skin.ink.copy(alpha = 0.12f), spotColor = skin.ink.copy(alpha = 0.12f))
+                .background(skin.paper.copy(alpha = 0.92f), CircleShape)
+                .border(1.dp, skin.line.copy(alpha = 0.88f), CircleShape)
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (importing) {
+                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = skin.accent)
+                }
+            } else {
+                RetainDockButton(RetainIcons.Plus, "添加 PDF", onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, primary = true)
+            }
+            if (tab == Tab.LIBRARY) {
+                Row(
+                    Modifier
+                        .widthIn(min = 280.dp, max = 440.dp)
+                        .height(42.dp)
+                        .background(skin.bg.copy(alpha = 0.86f), CircleShape)
+                        .border(1.dp, skin.line.copy(alpha = 0.7f), CircleShape)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(RetainIcons.Search, null, Modifier.size(15.dp), tint = skin.muted)
+                    Box(Modifier.weight(1f)) {
+                        if (search.isEmpty()) {
+                            Text("搜索书籍、任务或日期", fontSize = 13.sp, color = skin.muted)
+                        }
+                        BasicTextField(
+                            value = search,
+                            onValueChange = {
+                                search = it
+                                vm.updateSearch(it)
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = skin.ink),
+                            cursorBrush = SolidColor(skin.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (search.isNotEmpty()) {
+                        Icon(
+                            RetainIcons.Close, "清除搜索",
+                            Modifier.size(15.dp).clickable {
+                                search = ""
+                                vm.updateSearch("")
+                            },
+                            tint = skin.muted,
+                        )
+                    }
+                }
+            }
+            RetainDockButton(
+                RetainIcons.CloudSync, "同步",
+                onClick = { tab = Tab.SETTINGS },
+                badge = if (syncStatus.running) "…" else if (syncStatus.pendingTotal > 0) syncStatus.pendingTotal.toString() else null,
+            )
+            RetainDockButton(RetainIcons.Settings, "设置", onClick = { tab = Tab.SETTINGS })
+        }
+
+        SnackbarHost(
+            snackbar,
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 84.dp),
+        )
     }
 
     renameTarget?.let { target ->

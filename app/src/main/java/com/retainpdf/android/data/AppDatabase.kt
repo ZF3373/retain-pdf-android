@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.retainpdf.android.core.db.Sql
 import com.retainpdf.android.core.sync.SyncDb
 import com.retainpdf.android.data.db.AndroidSql
+import com.retainpdf.android.data.db.Migrations
 import com.retainpdf.android.data.db.Schema
 import com.retainpdf.android.data.db.SyncSchema
 import java.io.File
@@ -31,6 +32,7 @@ class AppDatabase private constructor(context: Context) {
         for (statement in Schema.CREATE_STATEMENTS + SyncSchema.CREATE_STATEMENTS + SyncSchema.triggerStatements()) {
             sql.exec(statement)
         }
+        Migrations.run(sql)
         syncDb = SyncDb(sql)
     }
 

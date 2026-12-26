@@ -2,6 +2,7 @@ package com.retainpdf.android.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,14 +10,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -46,36 +43,33 @@ fun CollectionsScreen(vm: AppViewModel, onOpenCollection: (String) -> Unit) {
     val collections by vm.collections.collectAsState()
     var showCreate by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CollectionRow?>(null) }
+    val skin = LocalRetainColors.current
     Scaffold(
+        containerColor = skin.bg,
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreate = true }) { Icon(Icons.Default.Add, "新建合集") }
+            FloatingActionButton(onClick = { showCreate = true }, containerColor = skin.accent, contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary, shape = androidx.compose.foundation.shape.CircleShape) { Icon(RetainIcons.Plus, "新建合集") }
         },
     ) { padding ->
         if (collections.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize().padding(padding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(8.dp))
-                Text("还没有合集", color = MaterialTheme.colorScheme.outline)
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                EmptyState(RetainIcons.Layers, "还没有合集", "把同主题的书收进一个合集,同步到电脑版")
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
                 items(collections, key = { it.collectionId }) { collection ->
                     Card(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onOpenCollection(collection.collectionId) },
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp).clickable { onOpenCollection(collection.collectionId) },
+                        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper),
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.primary)
+                            Icon(RetainIcons.Layers, null, tint = skin.accent)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(collection.name, style = MaterialTheme.typography.titleMedium)
-                                Text("${collection.count} 本", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                                Text("${collection.count} 本", style = MaterialTheme.typography.bodySmall, color = skin.muted)
                             }
-                            IconButton(onClick = { renameTarget = collection }) { Icon(Icons.Default.Edit, "重命名") }
-                            IconButton(onClick = { vm.deleteCollection(collection.collectionId) }) { Icon(Icons.Default.Delete, "删除") }
+                            IconButton(onClick = { renameTarget = collection }) { Icon(RetainIcons.Edit, "重命名", Modifier.size(18.dp), tint = skin.muted) }
+                            IconButton(onClick = { vm.deleteCollection(collection.collectionId) }) { Icon(RetainIcons.Trash, "删除", Modifier.size(18.dp), tint = skin.muted) }
                         }
                     }
                 }

@@ -114,6 +114,8 @@ data class SyncPending(
     val recordJson: String,
     val reason: String,
     val attempts: Long,
+    val parentKind: String? = null,
+    val parentKey: String? = null,
 )
 
 data class BlobLocation(
@@ -131,4 +133,64 @@ fun digestOf(rows: SyncRows?, files: List<SyncFileEntry>): String {
     val filesJson = JSONArray().apply { files.forEach { put(it.toJson()) } }
     val pair = JSONArray().put(rowsJson).put(filesJson)
     return Json.sha256Hex(Json.canonical(pair))
+}
+
+/** 没有它就写不进本机的上级:(种类, 编号)。 */
+typealias SyncParent = Pair<String, String>
+
+fun parentOf(kind: String, rows: SyncRows): SyncParent? {
+    fun cell(table: String, column: String): String? =
+        (rows[table]?.firstOrNull()?.opt(column) as? String)?.takeIf { it.isNotEmpty() }
+    return when (kind) {
+        "book_note" -> cell("item_notes", "file_id")?.let { "document" to it }
+        "book_highlight" -> cell("item_annotations", "file_id")?.let { "document" to it }
+        "ask_memory" -> cell("ask_memories", "document_id")?.let { "document" to it }
+        "ask_message" -> cell("ask_conversation_messages", "conversation_id")?.let { "ask_conversation" to it }
+        "ask_conversation" -> cell("ask_conversations", "parent_id")?.let { "ask_conversation" to it }
+        else -> null
+    }
+}
+
+/** 以前当成书发出去过的笔记、高亮条目:当过时改动忽略。 */
+fun isLeakedMark(record: ChangeRecord): Boolean {
+    if (record.kind != "document") return false
+    val itemType = record.rows?.get("library_items")?.firstOrNull()?.opt("item_type") as? String
+    return itemType == "note" || itemType == "annotation"
+}
+
+/** 一条记录(可能是等待区里并好的)里的内容。 */
+fun contentOf(record: ChangeRecord): Version? {
+    val rows = record.rows ?: return null
+    return SyncMerge.newVersion(record.kind, rows, record.files, record.clocks, if (record.deleted) "" else record.clock)
+}
+
+/** 同一个实体的两条记录并成一条:等待区里只留一条,哪台设备的改动都不丢。 */
+fun joinRecords(older: ChangeRecord, newer: ChangeRecord): Pair<ChangeRecord, Version?> {
+    val kind = newer.kind
+    val tombstone = listOf(older, newer).filter { it.deleted }.map { it.clock }.maxOrNull()
+    fun outlives(record: ChangeRecord): Boolean =
+        EntitySpec.keepsDeletedContent(kind) || (!record.deleted && (tombstone == null || record.clock > tombstone))
+    val parts = listOf(older, newer).filter { outlives(it) }.mapNotNull { contentOf(it) }
+    var conflict: Version? = null
+    val content = when {
+        parts.size >= 2 -> {
+            val joined = SyncMerge.join(kind, parts[0], parts[1])
+            conflict = joined.conflict
+            joined.version
+        }
+        else -> parts.firstOrNull()
+    }
+    val dead = tombstone?.takeIf { content == null || content.clock <= it }
+    val latest = if (newer.clock >= older.clock) newer else older
+    val record = ChangeRecord(
+        kind = newer.kind,
+        key = newer.key,
+        clock = dead ?: content?.clock ?: latest.clock,
+        device = latest.device,
+        deleted = dead != null,
+        rows = content?.rows,
+        files = content?.files ?: emptyList(),
+        clocks = content?.clocks ?: emptyMap(),
+    )
+    return record to conflict
 }

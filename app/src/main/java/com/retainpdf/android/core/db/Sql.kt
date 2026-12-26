@@ -8,6 +8,9 @@ data class SqlResult(val columns: List<String>, val rows: List<List<Any?>>) {
 /** 提交时仍有缺失的父行(外键)。 */
 class ForeignKeyException(message: String) : Exception(message)
 
+/** 除外键以外的约束(取值、唯一):这一条写不进本机的表。 */
+class ConstraintException(message: String) : Exception(message)
+
 /**
  * 最小 SQL 接口:安卓上包 SQLiteDatabase,JVM 测试里包 SQLite JDBC。
  * 同步引擎只通过它访问数据库,两端行为一致。

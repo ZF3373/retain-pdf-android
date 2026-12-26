@@ -1,6 +1,7 @@
 package com.retainpdf.android.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,16 +10,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -48,26 +45,21 @@ fun GlossariesScreen(vm: AppViewModel) {
     val glossaries by vm.glossaries.collectAsState()
     var editTarget by remember { mutableStateOf<GlossaryRow?>(null) }
     var showCreate by remember { mutableStateOf(false) }
+    val skin = LocalRetainColors.current
     Scaffold(
+        containerColor = skin.bg,
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreate = true }) { Icon(Icons.Default.Add, "新建术语表") }
+            FloatingActionButton(onClick = { showCreate = true }, containerColor = skin.accent, contentColor = MaterialTheme.colorScheme.onPrimary, shape = androidx.compose.foundation.shape.CircleShape) { Icon(RetainIcons.Plus, "新建术语表") }
         },
     ) { padding ->
         if (glossaries.isEmpty()) {
-            Column(
-                Modifier.fillMaxSize().padding(padding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(Icons.Default.MenuBook, null, tint = MaterialTheme.colorScheme.outline)
-                Spacer(Modifier.height(8.dp))
-                Text("还没有术语表", color = MaterialTheme.colorScheme.outline)
-                Text("术语表在电脑版翻译时生效,这里编辑后同步回去", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                EmptyState(RetainIcons.Glossary, "还没有术语表", "术语表在电脑版翻译时生效,这里编辑后同步回去")
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
+            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
                 items(glossaries, key = { it.glossaryId }) { glossary ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper)) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(glossary.name, style = MaterialTheme.typography.titleMedium)
@@ -75,11 +67,11 @@ fun GlossariesScreen(vm: AppViewModel) {
                                     "${glossary.entries.size} 条 · ${glossary.sourceLang.ifBlank { "?" }} → ${glossary.targetLang.ifBlank { "?" }}" +
                                         if (glossary.enabled) "" else " · 已停用",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline,
+                                    color = skin.muted,
                                 )
                             }
-                            IconButton(onClick = { editTarget = glossary }) { Icon(Icons.Default.Edit, "编辑") }
-                            IconButton(onClick = { vm.deleteGlossary(glossary.glossaryId) }) { Icon(Icons.Default.Delete, "删除") }
+                            IconButton(onClick = { editTarget = glossary }) { Icon(RetainIcons.Edit, "编辑", Modifier.size(18.dp), tint = skin.muted) }
+                            IconButton(onClick = { vm.deleteGlossary(glossary.glossaryId) }) { Icon(RetainIcons.Trash, "删除", Modifier.size(18.dp), tint = skin.muted) }
                         }
                     }
                 }
@@ -143,12 +135,12 @@ private fun GlossaryEditor(
                             label = { Text("译文") }, singleLine = true, modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = { entries = entries.filterIndexed { i, _ -> i != index } }) {
-                            Icon(Icons.Default.Delete, "删除条目")
+                            Icon(RetainIcons.Trash, "删除条目")
                         }
                     }
                 }
                 TextButton(onClick = { entries = entries + GlossaryEntry("", "", "") }) {
-                    Icon(Icons.Default.Add, null)
+                    Icon(RetainIcons.Plus, null)
                     Text("加一条")
                 }
             }

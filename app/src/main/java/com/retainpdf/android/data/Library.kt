@@ -3,9 +3,7 @@ package com.retainpdf.android.data
 import com.retainpdf.android.core.Json
 import com.retainpdf.android.core.db.Sql
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -39,14 +37,12 @@ data class JobRow(
 
 data class CollectionRow(val collectionId: String, val name: String, val parentId: String?, val count: Int)
 
+/** 阅读页的笔记(旧版的「收藏」升级成笔记,和电脑版一样进多设备同步)。 */
 data class FavoriteRow(
     val favoriteId: String,
     val documentId: String,
-    val jobId: String,
     val pageIdx: Int,
-    val kind: String,
     val quoteText: String,
-    val translatedQuoteText: String,
     val note: String,
     val createdAt: String,
     val bookTitle: String?,
@@ -64,7 +60,13 @@ data class GlossaryRow(
 
 data class GlossaryEntry(val source: String, val target: String, val note: String)
 
-data class ConversationRow(val conversationId: String, val title: String, val documentId: String?, val updatedAt: String)
+data class ConversationRow(
+    val conversationId: String,
+    val title: String,
+    val documentId: String?,
+    val updatedAt: String,
+    val status: String,
+)
 
 data class MessageRow(val messageId: String, val seq: Int, val role: String, val content: String, val createdAt: String)
 
@@ -82,32 +84,35 @@ class Library(private val db: AppDatabase) {
     private fun <T> read(block: (Sql) -> T): T = db.use(block)
 
     fun books(query: String? = null, readingStatus: String? = null, collectionId: String? = null): List<BookRow> = read { sql ->
-        var where = "WHERE 1=1"
+        var where = "WHERE i.item_type NOT IN ('note', 'annotation') AND i.deleted_at IS NULL AND f.file_id IS NOT NULL"
         val args = mutableListOf<Any?>()
         if (!query.isNullOrBlank()) {
-            where += " AND (d.title LIKE ? OR d.source_filename LIKE ?)"
+            where += " AND (r.title LIKE ? OR f.source_filename LIKE ?)"
             args += "%$query%"
             args += "%$query%"
         }
         if (readingStatus != null) {
-            where += " AND d.reading_status = ?"
+            where += " AND f.reading_status = ?"
             args += readingStatus
         }
         if (collectionId != null) {
-            where += " AND EXISTS(SELECT 1 FROM collection_documents cd WHERE cd.document_id = d.document_id AND cd.collection_id = ?)"
+            where += " AND EXISTS(SELECT 1 FROM collection_items ci WHERE ci.item_id = i.item_id AND ci.collection_id = ?)"
             args += collectionId
         }
         val rows = sql.query(
             """
-            SELECT d.document_id, d.title, d.source_filename, d.page_count, d.bytes, d.active_job_id,
-                   d.reading_status, d.added_at, d.last_opened_at, d.updated_at,
-                   EXISTS(SELECT 1 FROM jobs j WHERE j.document_id = d.document_id AND j.status_json = '"succeeded"' AND COALESCE(j.workflow,'') <> '"ocr"'),
-                   (SELECT j.status_json FROM jobs j WHERE j.job_id = d.active_job_id)
-            FROM documents d $where ORDER BY d.added_at DESC, d.document_id DESC
+            SELECT i.item_id, COALESCE(r.title, ''), f.source_filename, f.page_count, f.bytes, f.active_job_id,
+                   f.reading_status, f.added_at, f.last_opened_at, f.updated_at,
+                   EXISTS(SELECT 1 FROM jobs j WHERE j.document_id = f.file_id AND j.status = 'succeeded' AND j.workflow <> 'ocr'),
+                   (SELECT j.status FROM jobs j WHERE j.job_id = f.active_job_id)
+            FROM library_items i
+            JOIN item_files f ON f.item_id = i.item_id
+            LEFT JOIN item_references r ON r.item_id = i.item_id
+            $where ORDER BY f.added_at DESC, i.item_id DESC
             """.trimIndent(),
             args,
         ).rows
-        val memberships = sql.query("SELECT collection_id, document_id FROM collection_documents").rows
+        val memberships = sql.query("SELECT collection_id, item_id FROM collection_items").rows
             .groupBy({ it[1] as String }, { it[0] as String })
         rows.map { row ->
             BookRow(
@@ -122,7 +127,7 @@ class Library(private val db: AppDatabase) {
                 lastOpenedAt = row[8] as? String,
                 updatedAt = row[9] as String,
                 hasTranslation = (row[10] as Number).toLong() != 0L,
-                jobStatus = (row[11] as? String)?.let { parseStatus(it) },
+                jobStatus = row[11] as? String,
                 collectionIds = memberships[row[0]] ?: emptyList(),
             )
         }
@@ -130,21 +135,15 @@ class Library(private val db: AppDatabase) {
 
     fun book(documentId: String): BookRow? = books().firstOrNull { it.documentId == documentId }
 
-    private fun parseStatus(statusJson: String): String = try {
-        JSONObject("{\"s\":$statusJson}").getString("s")
-    } catch (e: Exception) {
-        statusJson.trim('"')
-    }
-
     fun jobsFor(documentId: String): List<JobRow> = read { sql ->
         sql.query(
-            "SELECT job_id, workflow, status_json, document_id, created_at, updated_at, finished_at, error FROM jobs WHERE document_id = ? ORDER BY created_at DESC",
+            "SELECT job_id, workflow, status, document_id, created_at, updated_at, finished_at, error FROM jobs WHERE document_id = ? ORDER BY created_at DESC",
             listOf(documentId),
         ).rows.map { row ->
             JobRow(
                 jobId = row[0] as String,
-                workflow = parseStatus(row[1] as String),
-                status = parseStatus(row[2] as String),
+                workflow = row[1] as String,
+                status = row[2] as String,
                 documentId = row[3] as? String,
                 createdAt = row[4] as String,
                 updatedAt = row[5] as String,
@@ -186,7 +185,7 @@ class Library(private val db: AppDatabase) {
         ).rows.firstOrNull()?.get(0) as? String
         if (artifactsJson != null) {
             try {
-                val obj = JSONObject(artifactsJson)
+                val obj = org.json.JSONObject(artifactsJson)
                 for (key in listOf("output_pdf", "previous_output_pdf")) {
                     val path = obj.optString(key, "")
                     if (path.isNotEmpty()) {
@@ -210,17 +209,10 @@ class Library(private val db: AppDatabase) {
         db.use { sql ->
             sql.transaction {
                 sql.exec(
-                    "UPDATE documents SET title = ?, updated_at = ? WHERE document_id = ?",
-                    listOf(title, now, documentId),
+                    "UPDATE item_references SET title = ?, title_source = 'user', title_locked = 1, title_suggestion_id = NULL WHERE item_id = ?",
+                    listOf(title, documentId),
                 )
-                sql.exec(
-                    """
-                    INSERT INTO document_title_state(document_id, source, locked, suggestion_id, updated_at)
-                    VALUES(?, 'user', 1, NULL, ?)
-                    ON CONFLICT(document_id) DO UPDATE SET source='user', locked=1, suggestion_id=NULL, updated_at=excluded.updated_at
-                    """.trimIndent(),
-                    listOf(documentId, now),
-                )
+                sql.exec("UPDATE library_items SET updated_at = ? WHERE item_id = ?", listOf(now, documentId))
             }
         }
     }
@@ -229,7 +221,7 @@ class Library(private val db: AppDatabase) {
         require(status in setOf("unread", "reading", "done"))
         db.use { sql ->
             sql.exec(
-                "UPDATE documents SET reading_status = ?, updated_at = ? WHERE document_id = ?",
+                "UPDATE item_files SET reading_status = ?, updated_at = ? WHERE file_id = ?",
                 listOf(status, nowIso(), documentId),
             )
         }
@@ -239,13 +231,13 @@ class Library(private val db: AppDatabase) {
         val now = nowIso()
         db.use { sql ->
             sql.exec(
-                "UPDATE documents SET last_opened_at = ?, updated_at = ? WHERE document_id = ?",
+                "UPDATE item_files SET last_opened_at = ?, updated_at = ? WHERE file_id = ?",
                 listOf(now, now, documentId),
             )
         }
     }
 
-    /** 导入本地 PDF:与电脑版相同的编号规则(document_id = 内容 sha256)。 */
+    /** 导入本地 PDF:与电脑版相同的编号规则(条目编号 = 内容 sha256)。 */
     fun importPdf(source: File, filename: String, pageCount: Int): String {
         val bytes = source.readBytes()
         val hash = Json.sha256Hex(bytes)
@@ -254,7 +246,7 @@ class Library(private val db: AppDatabase) {
         db.use { sql ->
             sql.transaction {
                 val existing = sql.query(
-                    "SELECT document_id FROM documents WHERE document_id = ?", listOf(hash),
+                    "SELECT item_id FROM library_items WHERE item_id = ?", listOf(hash),
                 ).rows.isNotEmpty()
                 if (!existing) {
                     val uploadId = buildId()
@@ -267,8 +259,16 @@ class Library(private val db: AppDatabase) {
                         listOf(uploadId, filename, relative, bytes.size.toLong(), pageCount, now, hash),
                     )
                     sql.exec(
-                        "INSERT INTO documents(document_id, title, source_filename, page_count, bytes, added_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                        listOf(hash, title, filename, pageCount, bytes.size.toLong(), now, now),
+                        "INSERT INTO library_items(item_id, item_type, created_at, updated_at) VALUES(?, 'reference', ?, ?)",
+                        listOf(hash, now, now),
+                    )
+                    sql.exec(
+                        "INSERT INTO item_references(item_id, title) VALUES(?, ?)",
+                        listOf(hash, title),
+                    )
+                    sql.exec(
+                        "INSERT INTO item_files(file_id, source_filename, page_count, bytes, added_at, updated_at, item_id) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        listOf(hash, filename, pageCount, bytes.size.toLong(), now, now, hash),
                     )
                 }
             }
@@ -276,7 +276,7 @@ class Library(private val db: AppDatabase) {
         return hash
     }
 
-    /** 删除书:任务、上传、收藏、目录一起清(触发器记删除,同步给其它设备)。 */
+    /** 删除书:任务、上传、目录一起清(触发器记删除,同步给其它设备)。 */
     fun deleteBook(documentId: String) {
         val jobIds = jobsFor(documentId).map { it.jobId }
         val uploadIds = read { sql ->
@@ -286,13 +286,12 @@ class Library(private val db: AppDatabase) {
         db.use { sql ->
             sql.transaction {
                 for (jobId in jobIds) {
-                    sql.exec("DELETE FROM favorites WHERE job_id = ?", listOf(jobId))
                     sql.exec("DELETE FROM jobs WHERE job_id = ?", listOf(jobId))
                 }
                 for (uploadId in uploadIds) {
                     sql.exec("DELETE FROM uploads WHERE upload_id = ?", listOf(uploadId))
                 }
-                sql.exec("DELETE FROM documents WHERE document_id = ?", listOf(documentId))
+                sql.exec("DELETE FROM library_items WHERE item_id = ?", listOf(documentId))
             }
         }
         for (jobId in jobIds) File(File(db.dataRoot, "jobs"), jobId).deleteRecursively()
@@ -306,7 +305,8 @@ class Library(private val db: AppDatabase) {
         sql.query(
             """
             SELECT c.collection_id, c.name, c.parent_id,
-                   (SELECT COUNT(*) FROM collection_documents cd WHERE cd.collection_id = c.collection_id)
+                   (SELECT COUNT(*) FROM collection_items ci JOIN library_items i ON i.item_id = ci.item_id
+                     WHERE ci.collection_id = c.collection_id AND i.item_type NOT IN ('note', 'annotation') AND i.deleted_at IS NULL)
             FROM collections c ORDER BY c.sort_order, c.created_at
             """.trimIndent(),
         ).rows.map { CollectionRow(it[0] as String, it[1] as String, it[2] as? String, (it[3] as Number).toInt()) }
@@ -335,68 +335,77 @@ class Library(private val db: AppDatabase) {
         db.use { sql ->
             if (member) {
                 sql.exec(
-                    "INSERT OR IGNORE INTO collection_documents(collection_id, document_id, added_at) VALUES(?, ?, ?)",
+                    "INSERT OR IGNORE INTO collection_items(collection_id, item_id, added_at) VALUES(?, ?, ?)",
                     listOf(collectionId, documentId, nowIso()),
                 )
             } else {
                 sql.exec(
-                    "DELETE FROM collection_documents WHERE collection_id = ? AND document_id = ?",
+                    "DELETE FROM collection_items WHERE collection_id = ? AND item_id = ?",
                     listOf(collectionId, documentId),
                 )
             }
         }
     }
 
-    // ---------------------------------------------------------------- 收藏
+    // ---------------------------------------------------------------- 笔记(收藏)
 
     fun favorites(documentId: String? = null): List<FavoriteRow> = read { sql ->
-        val where = if (documentId != null) "WHERE f.document_id = ?" else ""
+        val where = if (documentId != null) "AND n.file_id = ?" else ""
         val args = if (documentId != null) listOf(documentId) else emptyList()
         sql.query(
             """
-            SELECT f.favorite_id, f.document_id, f.job_id, f.page_idx, f.kind, f.quote_text,
-                   f.translated_quote_text, f.note, f.created_at, d.title
-            FROM favorites f LEFT JOIN documents d ON d.document_id = f.document_id
-            $where ORDER BY f.created_at DESC
+            SELECT n.item_id, n.file_id, n.page, n.quote_exact, n.body, i.created_at, r.title
+            FROM item_notes n
+            JOIN library_items i ON i.item_id = n.item_id
+            LEFT JOIN item_references r ON r.item_id = n.file_id
+            WHERE i.deleted_at IS NULL $where ORDER BY i.created_at DESC
             """.trimIndent(),
             args,
         ).rows.map { row ->
             FavoriteRow(
-                row[0] as String, row[1] as String, row[2] as String, (row[3] as Number).toInt(),
-                row[4] as String, row[5] as String, row[6] as String, row[7] as String,
-                row[8] as String, row[9] as? String,
+                row[0] as String, row[1] as String, (row[2] as Number).toInt() - 1,
+                row[3] as String, row[4] as String, row[5] as String, row[6] as? String,
             )
         }
     }
 
-    fun addFavorite(
-        documentId: String, jobId: String, pageIdx: Int, quote: String, translated: String, kind: String = "sentence",
-    ): String {
-        val id = "fav-${buildId()}"
+    fun addFavorite(documentId: String, pageIdx: Int, quote: String, note: String): String {
+        val id = "note-${buildId()}"
         val now = nowIso()
         db.use { sql ->
-            sql.exec(
-                """
-                INSERT INTO favorites(favorite_id, document_id, job_id, page_idx, block_id, kind, quote_text, translated_quote_text, note, created_at, updated_at)
-                VALUES(?, ?, ?, ?, '', ?, ?, ?, '', ?, ?)
-                """.trimIndent(),
-                listOf(id, documentId, jobId, pageIdx, kind, quote, translated, now, now),
-            )
+            sql.transaction {
+                sql.exec(
+                    "INSERT INTO library_items(item_id, item_type, parent_item_id, created_at, updated_at) VALUES(?, 'note', ?, ?, ?)",
+                    listOf(id, documentId, now, now),
+                )
+                sql.exec(
+                    """
+                    INSERT INTO item_notes(item_id, file_id, pane, page, quote_exact, body)
+                    VALUES(?, ?, 'translated', ?, ?, ?)
+                    """.trimIndent(),
+                    listOf(id, documentId, pageIdx + 1, quote, note),
+                )
+            }
         }
         return id
     }
 
     fun updateFavoriteNote(favoriteId: String, note: String) {
+        val now = nowIso()
         db.use { sql ->
-            sql.exec(
-                "UPDATE favorites SET note = ?, updated_at = ? WHERE favorite_id = ?",
-                listOf(note, nowIso(), favoriteId),
-            )
+            sql.transaction {
+                sql.exec("UPDATE item_notes SET body = ? WHERE item_id = ?", listOf(note, favoriteId))
+                sql.exec("UPDATE library_items SET updated_at = ? WHERE item_id = ?", listOf(now, favoriteId))
+            }
         }
     }
 
+    /** 删是进回收站(和电脑版一样):列表不再出现,别的设备同步这个删除。 */
     fun deleteFavorite(favoriteId: String) {
-        db.use { sql -> sql.exec("DELETE FROM favorites WHERE favorite_id = ?", listOf(favoriteId)) }
+        val now = nowIso()
+        db.use { sql ->
+            sql.exec("UPDATE library_items SET deleted_at = ?, updated_at = ? WHERE item_id = ?", listOf(now, now, favoriteId))
+        }
     }
 
     // ---------------------------------------------------------------- 术语表
@@ -429,7 +438,7 @@ class Library(private val db: AppDatabase) {
         val entriesJson = JSONArray().apply {
             entries.forEach { entry ->
                 put(
-                    JSONObject().put("source", entry.source).put("target", entry.target).put("note", entry.note)
+                    org.json.JSONObject().put("source", entry.source).put("target", entry.target).put("note", entry.note)
                         .put("level", "").put("match_mode", "").put("context", ""),
                 )
             }
@@ -458,13 +467,16 @@ class Library(private val db: AppDatabase) {
 
     fun conversations(): List<ConversationRow> = read { sql ->
         sql.query(
-            "SELECT conversation_id, title, document_id, updated_at FROM ai_conversations ORDER BY updated_at DESC",
-        ).rows.map { ConversationRow(it[0] as String, it[1] as String, it[2] as? String, it[3] as String) }
+            """
+            SELECT conversation_id, title, document_id, updated_at, status FROM ask_conversations
+            WHERE kind = 'main' ORDER BY (status = 'open') DESC, updated_at DESC
+            """.trimIndent(),
+        ).rows.map { ConversationRow(it[0] as String, it[1] as String, it[2] as? String, it[3] as String, it[4] as String) }
     }
 
     fun messages(conversationId: String): List<MessageRow> = read { sql ->
         sql.query(
-            "SELECT message_id, seq, role, content, created_at FROM ai_messages WHERE conversation_id = ? ORDER BY seq",
+            "SELECT message_id, seq, role, text, created_at FROM ask_conversation_messages WHERE conversation_id = ? AND superseded_at IS NULL ORDER BY seq",
             listOf(conversationId),
         ).rows.map { MessageRow(it[0] as String, (it[1] as Number).toInt(), it[2] as String, it[3] as String, it[4] as String) }
     }

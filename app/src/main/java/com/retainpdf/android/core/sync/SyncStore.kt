@@ -319,7 +319,7 @@ class SyncStore(private val backend: SyncBackend, private val workDir: File) {
 
     companion object {
         const val SYNC_FORMAT = "retain-pdf-sync"
-        const val SYNC_FORMAT_VERSION = 3L
+        const val SYNC_FORMAT_VERSION = 8L
         const val OLDEST_READABLE_VERSION = 2L
 
         fun segmentPath(device: String, segment: Long): String =

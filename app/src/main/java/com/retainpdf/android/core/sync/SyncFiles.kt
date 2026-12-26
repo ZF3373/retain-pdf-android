@@ -17,14 +17,16 @@ object SyncFiles {
 
     private val JOB_EXCLUDED_PREFIXES = listOf(
         "artifacts/render_prewarm/", "artifacts/render_prepare/", "rendered/typst/", "rendered/docx/",
+        "phone/",
     )
     private const val JOB_KEPT_IN_EXCLUDED = "artifacts/render_prewarm/render_source_prewarm_manifest.json"
+
+    /** 书目录里不带的东西:本机能重建的缓存(合并阅读、页预览)。封面、缩略图照旧带上。 */
+    private val DOCUMENT_EXCLUDED_PREFIXES = listOf("merged/", "pages/")
 
     private val PATH_COLUMNS = listOf(
         "uploads" to "stored_path",
         "job_artifact_entries" to "relative_path",
-        "agent_calculation_artifacts" to "relative_path",
-        "document_versions" to "artifact_key",
     )
 
     fun excludedInJob(relative: String): Boolean {
@@ -35,6 +37,23 @@ object SyncFiles {
         if (name.endsWith(".docx") || name.endsWith(".tmp") || name.endsWith(".part")) return true
         if (relative.startsWith("rendered/") && relative.count { it == '/' } == 1 && name.endsWith(".zip")) return true
         return false
+    }
+
+    fun excludedInDocument(relative: String): Boolean {
+        if (DOCUMENT_EXCLUDED_PREFIXES.any { relative.startsWith(it) }) return true
+        val name = relative.substringAfterLast('/')
+        return (name.startsWith(".") && (name.contains(".tmp") || name.endsWith(".lock"))) ||
+            name.endsWith(".tmp") || name.endsWith(".part")
+    }
+
+    /** 收到的文件清单里只该留在本机的(旧版本设备把书的缓存、手机版的工作目录一起发来):不写进本机,也不按清单删。 */
+    fun localOnlyFile(kind: String, key: String, path: String): Boolean = when (kind) {
+        "document" -> {
+            val prefix = "documents/$key/"
+            path.startsWith(prefix) && excludedInDocument(path.removePrefix(prefix))
+        }
+        "job" -> path.startsWith("jobs/$key/phone/")
+        else -> false
     }
 
     /** 检查收到的相对路径:无绝对路径、无 `..`,落在 SYNCED_ROOTS 下且至少两级。 */
@@ -134,21 +153,13 @@ object SyncFiles {
                 val stored = rows["uploads"]?.firstOrNull()?.opt("stored_path") as? String
                 stored?.let { resolveStored(dataRoot, it) }?.takeIf { it.isFile }?.let { out += it }
             }
-            "document" -> walk(File(File(dataRoot, "documents"), key), out)
-            "asset" -> {
-                if (key.length > 2 && key.all { it.code < 128 }) {
-                    val found = mutableListOf<File>()
-                    walk(File(File(dataRoot, "assets"), key.substring(0, 2)), found)
-                    out += found.filter { it.nameWithoutExtension == key }
+            "document" -> {
+                val dir = File(File(dataRoot, "documents"), key)
+                val found = mutableListOf<File>()
+                walk(dir, found)
+                out += found.filter { path ->
+                    relativeString(dir, path)?.let { !excludedInDocument(it) } ?: true
                 }
-            }
-            "calculation" -> {
-                walk(File(File(dataRoot, "agent-calculations"), key), out)
-                out += storedPaths(dataRoot, rows, "agent_calculation_artifacts", "relative_path").filter { it.isFile }
-            }
-            "operation" -> {
-                walk(File(File(dataRoot, "operations"), key), out)
-                out += storedPaths(dataRoot, rows, "document_versions", "artifact_key").filter { it.isFile }
             }
             "job" -> {
                 val jobDir = File(File(dataRoot, "jobs"), key)
@@ -175,6 +186,66 @@ object SyncFiles {
         return out.filter { path ->
             relativeString(dataRoot, path)?.let { checkedRelative(it) != null } == true
         }.distinctBy { it.absolutePath }.sortedBy { it.absolutePath }
+    }
+
+    /** 库里还指着、磁盘上却没有的(相对数据目录);needed:其中有没有本机重建不出来的。 */
+    data class MissingReferences(val paths: List<String>, val needed: Boolean) {
+        fun isEmpty(): Boolean = paths.isEmpty()
+        fun onlyRebuildable(): Boolean = !needed
+        fun covers(path: String): Boolean = paths.any { path == it || path.startsWith("$it/") }
+    }
+
+    /** 产物清单里程序会自己清掉的几样:不在磁盘上不算丢。 */
+    private val PRUNED_ARTIFACT_FIELDS = setOf("provider_zip", "provider_bundle_zip", "provider_raw_dir", "previous_output_pdf")
+
+    private fun artifactPaths(value: Any?, out: MutableList<String>) {
+        when (value) {
+            is String -> if (value.contains('/') && !value.contains("://")) out += value
+            is JSONArray -> for (index in 0 until value.length()) artifactPaths(value.get(index), out)
+            is JSONObject -> for (key in value.keys()) {
+                if (key in PRUNED_ARTIFACT_FIELDS) continue
+                artifactPaths(value.get(key), out)
+            }
+        }
+    }
+
+    fun missingReferences(dataRoot: File, kind: String, key: String, rows: SyncRows): MissingReferences {
+        val paths = mutableListOf<String>()
+        var needed = false
+        val stored = mutableListOf<Pair<String, Boolean>>()
+        when (kind) {
+            "upload" -> {
+                (rows["uploads"]?.firstOrNull()?.opt("stored_path") as? String)?.let { stored += it to true }
+                stored += "uploads/$key" to true
+            }
+            "document" -> stored += "documents/$key" to false
+            "job" -> {
+                stored += "jobs/$key" to true
+                for (entry in rows["job_artifact_entries"] ?: emptyList()) {
+                    if ((entry.opt("ready") as? Number)?.toLong() == 1L) {
+                        (entry.opt("relative_path") as? String)?.let { stored += it to true }
+                    }
+                }
+                for (row in rows["artifacts"] ?: emptyList()) {
+                    val parsed = try {
+                        JSONObject(row.optString("artifacts_json", "null"))
+                    } catch (e: Exception) {
+                        null
+                    }
+                    val found = mutableListOf<String>()
+                    artifactPaths(parsed, found)
+                    stored += found.map { it to false }
+                }
+            }
+        }
+        for ((path, isNeeded) in stored) {
+            val absolute = resolveStored(dataRoot, path)?.takeIf { !it.exists() } ?: continue
+            relativeString(dataRoot, absolute)?.let {
+                paths += it
+                needed = needed || isNeeded
+            }
+        }
+        return MissingReferences(paths, needed)
     }
 
     fun sha256File(file: File): String {
