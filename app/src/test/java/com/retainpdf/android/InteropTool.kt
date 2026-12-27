@@ -11,7 +11,7 @@ import java.io.File
  */
 object InteropTool {
     fun find(): File? {
-        val name = if (System.getProperty("os.name").lowercase().contains("windows")) "interop-check.exe" else "interop-check"
+        val name = if (System.getProperty("os.name", "").lowercase().contains("windows")) "interop-check.exe" else "interop-check"
         val candidates = listOfNotNull(
             System.getProperty("retainpdf.interopExe"),
             System.getenv("RETAINPDF_INTEROP_EXE"),
@@ -21,7 +21,7 @@ object InteropTool {
     }
 
     private fun defaultBuild(): File? {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
+        var dir: File? = File(System.getProperty("user.dir", ".")).absoluteFile
         while (dir != null) {
             val tool = File(dir, "tools/interop-check")
             if (tool.isDirectory) return File(tool, "target/debug")

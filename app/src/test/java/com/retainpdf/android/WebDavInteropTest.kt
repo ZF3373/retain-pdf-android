@@ -36,8 +36,8 @@ class WebDavInteropTest {
     fun tearDown() {
         devices.forEach { runCatching { it.close() } }
         devices.clear()
-        runCatching { dav.stop() }
-        base.deleteRecursively()
+        if (::dav.isInitialized) runCatching { dav.stop() }
+        if (::base.isInitialized) base.deleteRecursively()
     }
 
     private fun rust(vararg args: String): String {

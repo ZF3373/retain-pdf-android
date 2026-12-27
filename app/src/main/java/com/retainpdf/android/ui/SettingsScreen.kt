@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,12 +38,16 @@ import androidx.compose.ui.unit.sp
  * 电脑版设置是弹窗多 tab;平板收成单页两节,顶部返回。
  */
 @Composable
-fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
+internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onShowModels: (ModelPickerRequest) -> Unit) {
     val skin = LocalRetainColors.current
     val context = LocalContext.current
     val skinId by SkinState.current.collectAsState()
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+    // 在滚动视口外给底部浮动栏留位，滚动途中也不会压住同步说明。
+    Column(
+        Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 84.dp)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -112,11 +117,11 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
         Spacer(Modifier.height(16.dp))
 
         // ---- AI 接口 ----
-        AiSettingsSection(vm)
+        AiSettingsSection(vm, onShowModels)
         Spacer(Modifier.height(16.dp))
 
         // ---- 同步 ----
         SyncScreen(vm)
-        Spacer(Modifier.height(96.dp))
+        Spacer(Modifier.height(12.dp))
     }
 }

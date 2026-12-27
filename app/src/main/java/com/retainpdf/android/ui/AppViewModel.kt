@@ -16,6 +16,7 @@ import com.retainpdf.android.data.GlossaryRow
 import com.retainpdf.android.data.Library
 import com.retainpdf.android.data.MessageRow
 import com.retainpdf.android.sync.SyncManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,10 +50,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val chatBusy: StateFlow<Boolean> = _chatBusy
     private val _aiTesting = MutableStateFlow(false)
     val aiTesting: StateFlow<Boolean> = _aiTesting
-    private val _aiFetchingModels = MutableStateFlow(false)
-    val aiFetchingModels: StateFlow<Boolean> = _aiFetchingModels
-    private val _aiModelList = MutableStateFlow<AiModelList?>(null)
-    val aiModelList: StateFlow<AiModelList?> = _aiModelList
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast
     private val _importing = MutableStateFlow(false)
@@ -257,25 +254,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 一键拉取模型:不动已存设置,用表单当前值 + 新填或已存的 Key。 */
-    fun fetchAiModels(provider: String, baseUrl: String, protocol: String, apiKey: String?) {
-        if (_aiFetchingModels.value) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _aiFetchingModels.value = true
+    suspend fun fetchAiModels(provider: String, baseUrl: String, protocol: String, apiKey: String?): AiModelList =
+        withContext(Dispatchers.IO) {
             try {
-                val result = ai.listModels(provider, baseUrl, protocol, apiKey)
-                _aiModelList.value = result
-                if (!result.ok) _toast.value = result.summary
-            } catch (e: Exception) {
-                _toast.value = "拉取模型失败: ${e.message}"
-            } finally {
-                _aiFetchingModels.value = false
+                ai.listModels(provider, baseUrl, protocol, apiKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IllegalArgumentException) {
+                AiModelList(false, "接口地址或 API Key 格式不正确，请检查后再试。")
+            } catch (_: Exception) {
+                AiModelList(false, "拉取模型失败，请检查接口配置和网络连接。")
             }
         }
-    }
-
-    fun dismissAiModels() {
-        _aiModelList.value = null
-    }
 
     fun loadChat(conversationId: String) {
         viewModelScope.launch(Dispatchers.IO) {

@@ -1,5 +1,6 @@
 package com.retainpdf.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
@@ -38,13 +42,15 @@ import androidx.compose.ui.unit.dp
 fun RetainDialog(
     onDismiss: () -> Unit,
     title: String,
-    confirmLabel: String,
+    confirmLabel: String?,
     onConfirm: () -> Unit,
     confirmEnabled: Boolean = true,
     dismissLabel: String = "取消",
+    scrollContent: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val skin = LocalRetainColors.current
+    BackHandler(onBack = onDismiss)
     Box(
         Modifier
             .fillMaxSize()
@@ -53,7 +59,8 @@ fun RetainDialog(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
-            ),
+            )
+            .safeDrawingPadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -63,6 +70,7 @@ fun RetainDialog(
                 .shadow(12.dp, MaterialTheme.shapes.extraLarge)
                 .clip(MaterialTheme.shapes.extraLarge)
                 .background(skin.paper)
+                .semantics { dialog() }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -78,7 +86,7 @@ fun RetainDialog(
                 Modifier
                     .weight(1f, fill = false)
                     .heightIn(max = 520.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .then(if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier),
             ) {
                 ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(color = skin.ink)) {
                     content()
@@ -88,8 +96,10 @@ fun RetainDialog(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
                 androidx.compose.material3.TextButton(onClick = onDismiss) { Text(dismissLabel) }
-                Spacer(Modifier.width(8.dp))
-                androidx.compose.material3.Button(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
+                if (confirmLabel != null) {
+                    Spacer(Modifier.width(8.dp))
+                    androidx.compose.material3.Button(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
+                }
             }
         }
     }

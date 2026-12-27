@@ -95,7 +95,11 @@ object AiModels {
                 ?: (error as? String)?.ifBlank { null }
                 ?: value.optString("message", "").ifBlank { null }
         }.getOrNull() ?: body.trim().ifBlank { null }
-        val redacted = if (apiKey.length >= 4) message?.replace(apiKey, "[已隐藏]") else message
+        // 代理或网关失败时常把整页 HTML 塞进响应。压成一行再展示，避免错误
+        // 对话框被换行撑满，同时仍保留服务商返回的关键信息。
+        val redacted = message?.replace(apiKey, "[已隐藏]")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
         return redacted?.take(160)
     }
 
@@ -116,13 +120,13 @@ object AiModels {
             if (code in 300..399) {
                 return failed("接口地址被重定向了;请填重定向以后的地址(为了不把 Key 带到别处,不跟随重定向)")
             }
+            if (it.isSuccessful) return body
             val detail = providerMessage(body, apiKey)
-            if (code == 401 || code == 403) return failed("API Key 不对,或者没有列模型的权限", detail)
+            if (code == 401 || code == 403) return failed("API Key 不对，或没有列出模型的权限（HTTP $code）", detail)
             if (code == 404 || code == 405 || code == 501) {
-                return failed("这个接口不支持列出模型(/models),请手动填写模型名", detail)
+                return failed("模型列表地址有误，或接口不支持列出模型（/models，HTTP $code）", detail)
             }
-            if (!it.isSuccessful) return failed("服务商返回了错误($code),没拿到模型列表", detail)
-            return body
+            return failed("拉取模型失败（HTTP $code）", detail)
         }
     }
 
@@ -164,12 +168,13 @@ object AiModels {
                     ?: return failed("这个接口返回的不是模型列表,可能不支持列出模型,请手动填写模型名"),
             )
         }
-        val models = raw.take(MAX_MODELS).associateBy { it.id }.values.sortedBy { it.id }
+        // 与桌面端一致，同一 ID 以首次出现的记录为准。
+        val models = raw.take(MAX_MODELS).distinctBy { it.id }.sortedBy { it.id }
         val chat = models.count { it.kind == "chat" }
         return if (models.isEmpty()) {
-            failed("服务商没有返回任何模型,请手动填写模型名")
+            failed("暂无模型。服务商没有返回任何模型，请检查账号的模型访问权限。")
         } else {
-            AiModelList(true, "拉到 ${models.size} 个模型,其中 $chat 个对话模型", models, chat)
+            AiModelList(true, "共 ${models.size} 个模型，其中 $chat 个对话模型", models, chat)
         }
     }
 }

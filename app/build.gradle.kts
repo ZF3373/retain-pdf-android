@@ -68,6 +68,19 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
 
+// 测试 JVM 独立于 Gradle。对照工具切换或刚构建好时，不能复用之前跳过的测试结果。
+val interopExe = providers.systemProperty("retainpdf.interopExe")
+    .orElse(providers.environmentVariable("RETAINPDF_INTEROP_EXE"))
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    interopExe.orNull?.let { systemProperty("retainpdf.interopExe", rootProject.file(it).absolutePath) }
+    inputs.files(
+        rootProject.fileTree("tools/interop-check/target/debug") {
+            include("interop-check", "interop-check.exe")
+        },
+        interopExe.orNull?.let { rootProject.file(it) },
+    ).withPropertyName("interopTool")
+}
+
 tasks.register("printTestClasspath") {
     doLast {
         val testTask = tasks.named("testDebugUnitTest").get() as org.gradle.api.tasks.testing.Test

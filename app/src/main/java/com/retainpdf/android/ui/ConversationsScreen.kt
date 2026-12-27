@@ -166,7 +166,7 @@ private fun NewConversationDialog(vm: AppViewModel, onDismiss: () -> Unit, onOpe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Boolean, onBack: () -> Unit) {
+internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Boolean, onBack: () -> Unit) {
     val messages by vm.chatMessages.collectAsState()
     val streaming by vm.chatStreaming.collectAsState()
     val busy by vm.chatBusy.collectAsState()

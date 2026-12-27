@@ -39,7 +39,7 @@ class InteropTest {
     fun tearDown() {
         devices.forEach { runCatching { it.close() } }
         devices.clear()
-        base.deleteRecursively()
+        if (::base.isInitialized) base.deleteRecursively()
     }
 
     private fun rust(vararg args: String): String {

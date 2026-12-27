@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,8 +70,10 @@ fun PdfPane(
     file: File?,
     modifier: Modifier = Modifier,
     emptyText: String = "没有文件",
+    listState: LazyListState? = null,
 ) {
     val context = LocalContext.current
+    val scrollState = listState ?: rememberLazyListState()
     var holder by remember(file) { mutableStateOf<PdfDocumentHolder?>(null) }
     var error by remember(file) { mutableStateOf<String?>(null) }
     DisposableEffect(file) {
@@ -95,6 +99,7 @@ fun PdfPane(
             else -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
+                    state = scrollState,
                     horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
                 ) {

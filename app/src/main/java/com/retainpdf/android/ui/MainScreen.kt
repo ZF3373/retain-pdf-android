@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,10 +41,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +78,9 @@ fun MainScreen(vm: AppViewModel) {
     var renameTarget by remember { mutableStateOf<BookRow?>(null) }
     var deleteTarget by remember { mutableStateOf<BookRow?>(null) }
     var membershipTarget by remember { mutableStateOf<BookRow?>(null) }
+    var modelPicker by remember { mutableStateOf<ModelPickerRequest?>(null) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val snackbar = remember { SnackbarHostState() }
     val toast by vm.toast.collectAsState()
     val importing by vm.importing.collectAsState()
@@ -105,8 +113,11 @@ fun MainScreen(vm: AppViewModel) {
         return
     }
 
+    val background = if (modelPicker == null) Modifier else {
+        Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
+    }
     Box(Modifier.fillMaxSize().background(skin.bg)) {
-        Column(Modifier.fillMaxSize()) {
+        Column(background.fillMaxSize()) {
             // ---- 顶栏:logo 左 + pill 分栏居中(透明,浮在灰底上) ----
             Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
                 Row(
@@ -162,15 +173,23 @@ fun MainScreen(vm: AppViewModel) {
                     Tab.FAVORITES -> FavoritesScreen(vm, onOpenBook = { readerBook = it })
                     Tab.GLOSSARIES -> GlossariesScreen(vm)
                     Tab.CONVERSATIONS -> ConversationsScreen(vm)
-                    Tab.SETTINGS -> SettingsScreen(vm, onBack = { tab = Tab.LIBRARY })
+                    Tab.SETTINGS -> SettingsScreen(
+                        vm, onBack = { tab = Tab.LIBRARY },
+                        onShowModels = { request ->
+                            focus.clearFocus()
+                            keyboard?.hide()
+                            modelPicker = request
+                        },
+                    )
                 }
             }
         }
 
         // ---- 底部三合一浮动栏:添加(左) + 搜索(中) + 同步/设置(右) ----
         Row(
-            Modifier
+            background
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(bottom = 16.dp)
                 .shadow(18.dp, CircleShape, ambientColor = skin.ink.copy(alpha = 0.12f), spotColor = skin.ink.copy(alpha = 0.12f))
                 .background(skin.paper.copy(alpha = 0.92f), CircleShape)
@@ -236,8 +255,13 @@ fun MainScreen(vm: AppViewModel) {
 
         SnackbarHost(
             snackbar,
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 84.dp),
+            background.align(Alignment.BottomCenter).padding(bottom = 84.dp),
         )
+
+        // 遮罩必须与顶栏、浮动栏同层，不能放进设置页的滚动列。
+        modelPicker?.let { request ->
+            ModelPickerDialog(request, onDismiss = { modelPicker = null })
+        }
     }
 
     renameTarget?.let { target ->

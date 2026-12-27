@@ -193,4 +193,10 @@ object RetainIcons {
     val Folder: ImageVector = lineIcon("folder", 1.8f, listOf(
         "M3 7 a2 2 0 0 1 2 -2 h4 l2 2 h8 a2 2 0 0 1 2 2 v9 a2 2 0 0 1 -2 2 H5 a2 2 0 0 1 -2 -2 Z",
     ))
+
+    /** 消息/对话(用于 AI 问答) */
+    val Message: ImageVector = lineIcon("message", 1.8f, listOf(
+        "M21 15 a2 2 0 0 1 -2 2 H7 l-4 4 V5 a2 2 0 0 1 2 -2 h14 a2 2 0 0 1 2 2 Z",
+        "M7 8 h10", "M7 12 h8",
+    ))
 }
