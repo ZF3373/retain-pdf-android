@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -33,16 +32,10 @@ private val penColors = listOf(
 )
 
 @Composable
-internal fun InkToolbar(ink: ReaderInk, listState: LazyListState) {
+internal fun InkToolbar(ink: ReaderInk, currentPage: Int, mode: ReaderMode) {
     val skin = LocalRetainColors.current
     val tool = ink.tool
-    val sheet by remember(ink, listState) {
-        derivedStateOf {
-            ink.target { page ->
-                listState.layoutInfo.visibleItemsInfo.any { it.index == page }
-            }
-        }
-    }
+    val sheet by remember(ink, currentPage, mode) { derivedStateOf { ink.target(currentPage, mode) } }
     Row(
         Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),

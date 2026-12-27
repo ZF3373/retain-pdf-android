@@ -40,6 +40,7 @@ internal class ReaderInk(
     // 旋屏、切换栏位和翻页都会重建画布。只在本次阅读中保留最近操作的几页，
     // 避免整本书的笔迹和撤销栈一直占用内存。
     private val recent = mutableStateListOf<InkSheet>()
+    private var active: InkSheet? = null
 
     fun sheet(pane: BookPane, index: Int): InkSheet {
         val job = if (pane == BookPane.TRANSLATED) translationJob.orEmpty() else ""
@@ -47,13 +48,34 @@ internal class ReaderInk(
         return recent.firstOrNull { it.page == page } ?: InkSheet(page)
     }
 
-    fun target(isVisible: (Int) -> Boolean): InkSheet? =
-        recent.lastOrNull { it.attached && isVisible(it.page.index) }
+    /**
+     * Return the sheet controlled by the toolbar. The list can keep several
+     * pages composed while the reader switches between source, translation,
+     * and side-by-side modes, so layout visibility alone is ambiguous. The
+     * reader's current page and mode identify the intended sheet.
+     */
+    fun target(page: Int, mode: ReaderMode): InkSheet? {
+        val paneAllowed = when (mode) {
+            ReaderMode.SOURCE -> setOf(BookPane.SOURCE)
+            ReaderMode.TRANSLATED -> setOf(BookPane.TRANSLATED)
+            ReaderMode.SIDE_BY_SIDE -> setOf(BookPane.SOURCE, BookPane.TRANSLATED)
+        }
+        val activeSheet = active?.takeIf { it.page.pane in paneAllowed }
+        return activeSheet
+            ?: recent.lastOrNull { it.page.index == page && it.page.pane in paneAllowed }
+            ?: recent.lastOrNull { it.page.pane in paneAllowed }
+    }
 
     inner class InkSheet(val page: InkPage) {
         var attached by mutableStateOf(false)
         var history by mutableStateOf<InkHistory?>(null)
             private set
+
+        /** 画布重新挂载时恢复为当前可操作页，确保已有笔迹能立即撤销或重做。 */
+        fun attach() {
+            select()
+            attached = true
+        }
 
         suspend fun load() {
             if (history != null) return
@@ -74,9 +96,25 @@ internal class ReaderInk(
             recent.add(this)
         }
 
-        fun commit(edit: InkEdit) = history?.add(edit)?.let(::save)
-        fun undo() = history?.undo()?.let(::save)
-        fun redo() = history?.redo()?.let(::save)
+        fun activate() {
+            active = this
+            select()
+        }
+
+        fun commit(edit: InkEdit) {
+            active = this
+            history?.add(edit)?.let(::save)
+        }
+
+        fun undo() {
+            active = this
+            history?.undo()?.let(::save)
+        }
+
+        fun redo() {
+            active = this
+            history?.redo()?.let(::save)
+        }
 
         // 页面离开组合后也要完成保存。失败后停止提交依赖该笔画的操作，再从数据库恢复。
         private var failed = false

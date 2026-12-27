@@ -199,4 +199,15 @@ object RetainIcons {
         "M21 15 a2 2 0 0 1 -2 2 H7 l-4 4 V5 a2 2 0 0 1 2 -2 h14 a2 2 0 0 1 2 2 Z",
         "M7 8 h10", "M7 12 h8",
     ))
+
+    /** 发送消息 */
+    val Send: ImageVector = lineIcon("send", 1.8f, listOf(
+        "M3 5 L21 12 L3 19 L7 12 Z", "M7 12 H21",
+    ))
+
+    /** 复制文本 */
+    val Copy: ImageVector = lineIcon("copy", 1.7f, listOf(
+        "M8 8 H19 A2 2 0 0 1 21 10 V19 A2 2 0 0 1 19 21 H10 A2 2 0 0 1 8 19 Z",
+        "M16 8 V5 A2 2 0 0 0 14 3 H5 A2 2 0 0 0 3 5 V14 A2 2 0 0 0 5 16 H8",
+    ))
 }

@@ -1,5 +1,7 @@
 package com.retainpdf.android.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
@@ -28,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +43,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.retainpdf.android.data.ConversationRow
 import com.retainpdf.android.data.MessageRow
@@ -132,7 +141,9 @@ fun ConversationsScreen(vm: AppViewModel) {
 private fun NewConversationDialog(vm: AppViewModel, onDismiss: () -> Unit, onOpen: (String) -> Unit) {
     val books by vm.books.collectAsState()
     var selectedBook by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
     val skin = LocalRetainColors.current
+    val visibleBooks = books.filter { query.isBlank() || it.title.contains(query.trim(), ignoreCase = true) }.take(30)
     RetainDialog(
         onDismiss = onDismiss,
         title = "新对话",
@@ -147,19 +158,30 @@ private fun NewConversationDialog(vm: AppViewModel, onDismiss: () -> Unit, onOpe
             style = MaterialTheme.typography.bodySmall,
         )
         Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("搜索书名") },
+        )
+        Spacer(Modifier.height(8.dp))
         Card(
             onClick = { selectedBook = null },
             colors = CardDefaults.cardColors(containerColor = if (selectedBook == null) skin.selection else Color.Transparent),
         ) {
             Text("全局对话", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
         }
-        books.take(30).forEach { book ->
+        visibleBooks.forEach { book ->
             Card(
                 onClick = { selectedBook = book.documentId },
                 colors = CardDefaults.cardColors(containerColor = if (selectedBook == book.documentId) skin.selection else Color.Transparent),
             ) {
                 Text(book.title, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), maxLines = 1)
             }
+        }
+        if (visibleBooks.isEmpty()) {
+            Text("没有找到匹配的书", color = skin.muted, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -172,7 +194,8 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
     val reply by vm.reply.collectAsState()
     val mine = reply?.takeIf { it.conversationId == id }
     val streaming = mine?.text
-    val busy = reply != null
+    // 其它对话生成时，当前对话仍可浏览，不应被全局 busy 状态锁住。
+    val busy = mine != null
     var messages by remember(id) { mutableStateOf(emptyList<MessageRow>()) }
     LaunchedEffect(id, conversation.updatedAt, mine?.questionSaved) {
         messages = vm.messages(id)
@@ -182,6 +205,19 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
     var input by remember(id) { mutableStateOf("") }
     val listState = rememberLazyListState()
     val bookTitle = books.firstOrNull { it.documentId == conversation.documentId }?.title
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun send(question: String) {
+        val value = question.trim()
+        if (value.isEmpty() || busy) return
+        if (vm.askAi(id, bookTitle, value)) {
+            input = ""
+            keyboard?.hide()
+        } else {
+            vm.toast("另一个对话正在生成回答，请稍后再试")
+        }
+    }
 
     LaunchedEffect(messages.size, streaming) {
         val count = messages.size + if (streaming != null) 1 else 0
@@ -201,8 +237,26 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
             state = listState,
             contentPadding = PaddingValues(16.dp),
         ) {
-            items(messages, key = { it.messageId }) { message ->
-                ChatBubble(message)
+            if (messages.isEmpty() && streaming == null) {
+                item(key = "welcome") {
+                    ChatWelcome(onPrompt = { input = it })
+                }
+            }
+            itemsIndexed(messages, key = { _, message -> message.messageId }) { index, message ->
+                val retryQuestion = if (message.status == "failed") {
+                    messages.take(index).lastOrNull { it.role == "user" }?.content
+                } else null
+                ChatBubble(
+                    message,
+                    onCopy = if (message.role == "assistant" && message.content.isNotBlank()) {
+                        {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("AI 回答", message.content))
+                            vm.toast("已复制回答")
+                        }
+                    } else null,
+                    onRetry = if (retryQuestion != null && ready && !busy) { { send(retryQuestion) } } else null,
+                )
             }
             streaming?.let { partial ->
                 item(key = "streaming") {
@@ -221,24 +275,57 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
                 placeholder = { Text(if (ready) "问点什么…" else "先到设置 → AI 接口填好 API Key 与模型") },
                 enabled = ready && !busy,
                 maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { send(input) }),
             )
             Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                    val question = input.trim()
-                    if (question.isNotEmpty() && vm.askAi(id, bookTitle, question)) input = ""
-                },
-                enabled = ready && !busy && input.isNotBlank(),
-            ) {
-                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else Text("发送")
+            if (busy) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    TextButton(onClick = { vm.stopAi() }) { Text("停止") }
+                }
+            } else {
+                Button(
+                    onClick = { send(input) },
+                    enabled = ready && input.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                    Icon(RetainIcons.Send, "发送", Modifier.size(17.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("发送")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ChatBubble(message: MessageRow) {
+private fun ChatWelcome(onPrompt: (String) -> Unit) {
+    val skin = LocalRetainColors.current
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(RetainIcons.Sparkles, null, Modifier.size(34.dp), tint = skin.accent)
+        Spacer(Modifier.height(10.dp))
+        Text("开始一轮有上下文的讨论", style = MaterialTheme.typography.titleMedium, color = skin.ink)
+        Spacer(Modifier.height(6.dp))
+        Text("可以直接提问，也可以先从下面的方向开始。", style = MaterialTheme.typography.bodySmall, color = skin.muted)
+        Spacer(Modifier.height(16.dp))
+        listOf("总结这篇论文的核心贡献", "解释一个关键概念", "帮我列出下一步阅读提纲").forEach { prompt ->
+            Card(
+                onClick = { onPrompt(prompt) },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = skin.selection),
+            ) {
+                Text(prompt, Modifier.padding(horizontal = 14.dp, vertical = 11.dp), color = skin.ink)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(message: MessageRow, onCopy: (() -> Unit)? = null, onRetry: (() -> Unit)? = null) {
     val skin = LocalRetainColors.current
     val isUser = message.role == "user"
     Row(
@@ -260,7 +347,7 @@ private fun ChatBubble(message: MessageRow) {
                 )
                 when {
                     message.status == "failed" -> Text(
-                        "回答失败: ${message.error ?: "未知原因"}",
+                        "回答失败：${message.error ?: "未知原因"}",
                         style = MaterialTheme.typography.bodyMedium, color = skin.danger,
                     )
                     message.status == "streaming" && message.content.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -269,6 +356,15 @@ private fun ChatBubble(message: MessageRow) {
                         Text("思考中…", style = MaterialTheme.typography.bodyMedium, color = skin.muted)
                     }
                     else -> Text(message.content, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (message.status == "failed" && onRetry != null) {
+                    TextButton(onClick = onRetry) { Text("重试") }
+                } else if (message.role == "assistant" && message.content.isNotBlank() && onCopy != null) {
+                    TextButton(onClick = onCopy) {
+                        Icon(RetainIcons.Copy, "复制", Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("复制")
+                    }
                 }
             }
         }

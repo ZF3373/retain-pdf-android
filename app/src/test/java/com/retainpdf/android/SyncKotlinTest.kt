@@ -91,6 +91,27 @@ class SyncKotlinTest {
     }
 
     @Test
+    fun syncedPdfFilesSurviveDatabaseReopen() {
+        val a = device("a")
+        val b = device("b")
+        a.addBook(doc, job, upload, "succeeded")
+        a.sync()
+        b.sync()
+        val source = File(b.root, "uploads/$upload/book.pdf")
+        val translated = File(b.root, "jobs/$job/rendered/book-translated.pdf")
+        assertTrue(source.isFile)
+        assertTrue(translated.isFile)
+        b.close()
+        devices.remove(b)
+        val reopened = device("b")
+        assertTrue(source.isFile)
+        assertTrue(translated.isFile)
+        reopened.sync()
+        assertTrue(source.isFile)
+        assertTrue(translated.isFile)
+    }
+
+    @Test
     fun emptyVersion8FolderIsDowngradedTo7() {
         // 早期版本抢跑标了 8、还没写任何设备数据的文件夹:降回 7,电脑版(已发布版)能用。
         folder.mkdirs()

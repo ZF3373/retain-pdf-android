@@ -307,7 +307,7 @@ private fun ReaderContent(
                     ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = ReaderPanel.AI }
                 }
                 if (compact) Box(Modifier.align(Alignment.CenterHorizontally)) { modeButtons() }
-                if (ink.enabled) InkToolbar(ink, listState)
+                if (ink.enabled) InkToolbar(ink, currentPage, mode)
             }
             if (mode == ReaderMode.SIDE_BY_SIDE) {
                 Row {

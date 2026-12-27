@@ -319,6 +319,12 @@ class InkSmoke {
         assertEquals(0.25f, saved.points.first().y, 0.005f)
         assertEquals(0.55f, saved.points.first().pressure, 0.005f)
         assertEquals(1.6f, saved.points.last().pressure, 0.005f)
+        // 新的阅读会话加载已有笔迹后，工具栏应立即恢复可用的撤销/重做。
+        assertTrue(text("撤销").isEnabled)
+        tap("撤销")
+        awaitStrokes(0)
+        tap("重做")
+        assertEquals(listOf(saved), awaitStrokes(1))
         tap("橡皮擦")
         device.click(rect.centerX(), rect.top + rect.height() / 4)
         awaitStrokes(0)

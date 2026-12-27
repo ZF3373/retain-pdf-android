@@ -6,6 +6,7 @@ import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.core.ai.AiModels
 import com.retainpdf.android.core.ai.AiProviders
 import com.retainpdf.android.core.ai.AiTurn
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 /** AI 接口设置(与电脑版一样只存本机,sync_state 不在同步范围)。 */
@@ -172,6 +173,9 @@ class AiChat(private val db: AppDatabase) {
                 }
             }
             answer.text
+        } catch (e: CancellationException) {
+            // 用户主动停止生成时，不要在对话里留下一个误导性的“回答失败”气泡。
+            throw e
         } catch (e: Exception) {
             val message = e.message ?: e.toString()
             db.use { sql ->

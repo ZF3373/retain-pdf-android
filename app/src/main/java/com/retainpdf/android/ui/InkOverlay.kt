@@ -87,7 +87,7 @@ internal fun InkOverlay(
 ) {
     LaunchedEffect(sheet) { sheet.load() }
     DisposableEffect(sheet) {
-        sheet.attached = true
+        sheet.attach()
         onDispose { sheet.attached = false }
     }
     val history = sheet.history ?: return
@@ -114,7 +114,7 @@ internal fun InkOverlay(
                     if (pen != null) {
                         // 掌侧先碰到屏幕时，丢弃未完成的触摸笔迹，优先跟踪笔尖。
                         draft.clear()
-                        sheet.select()
+                        sheet.activate()
                         active = pen.id
                         penInGesture = true
                         leftPage = false
@@ -133,7 +133,7 @@ internal fun InkOverlay(
                             active = event.changes.singleOrNull {
                                 it.type.touchLike && it.pressed && !it.previousPressed
                             }?.id
-                            if (active != null) sheet.select()
+                            if (active != null) sheet.activate()
                         }
                     }
                     val change = event.changes.firstOrNull { it.id == active }

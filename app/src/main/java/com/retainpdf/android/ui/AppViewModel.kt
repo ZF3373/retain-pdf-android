@@ -19,6 +19,7 @@ import com.retainpdf.android.data.MessageRow
 import com.retainpdf.android.sync.SyncManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -47,6 +48,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val aiSettings: StateFlow<AiSettings> = _aiSettings
     private val _reply = MutableStateFlow<StreamingReply?>(null)
     internal val reply: StateFlow<StreamingReply?> = _reply
+    private var aiJob: Job? = null
     private val _aiTesting = MutableStateFlow(false)
     val aiTesting: StateFlow<Boolean> = _aiTesting
     private val _toast = MutableStateFlow<String?>(null)
@@ -281,7 +283,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // 先占用发送状态，避免快速连点时启动两个请求。流式文本只属于发起请求的对话。
         val request = StreamingReply(conversationId)
         if (!_reply.compareAndSet(null, request)) return false
-        viewModelScope.launch(Dispatchers.IO) {
+        aiJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val saved = request.copy(questionSaved = true)
                 val text = StringBuilder()
@@ -294,10 +296,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _toast.value = "AI 回答失败: ${e.message}"
             } finally {
                 _reply.value = null
+                aiJob = null
                 _conversations.value = library.conversations()
             }
         }
         return true
+    }
+
+    /** 停止当前流式回答，保留已经发送的问题，方便用户修改后继续问。 */
+    fun stopAi() {
+        if (_reply.value == null) return
+        aiJob?.cancel()
+        _toast.value = "已停止生成"
     }
 
     fun deleteConversation(conversationId: String) {
