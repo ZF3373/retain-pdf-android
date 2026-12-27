@@ -15,8 +15,9 @@ data class WebDavConfig(val url: String, val username: String, val password: Str
 
 /**
  * WebDAV 后端:GET / HEAD / PUT / MKCOL / MOVE / DELETE + PROPFIND Depth:1。
- * 与电脑版 webdav.rs 一致:改动记录段先 PUT 临时名再 MOVE;包整个下载到缓存,
- * 断点续传(Range),下了一半的部分跨轮保留;这一轮下不下来的不再反复试。
+ * 与电脑版 webdav.rs 一致:改动记录段先 PUT 临时名再 MOVE;坚果云会拒绝点开头的
+ * 隐藏文件名,遇到就改用不带点的临时名重试,再不行退回直接 PUT(本后端此后不再试 MOVE)。
+ * 包整个下载到缓存,断点续传(Range),下了一半的部分跨轮保留;这一轮下不下来的不再反复试。
  */
 class WebDavBackend private constructor(
     config: WebDavConfig,
@@ -32,6 +33,8 @@ class WebDavBackend private constructor(
     private val cache = HashMap<String, File>()
     private val failed = HashSet<String>()
     private val made = HashSet<String>()
+    private var hideTemps = true
+    private var directWrite = false
 
     override fun describe(): String = base
 
@@ -136,26 +139,49 @@ class WebDavBackend private constructor(
 
     override fun writeAtomic(path: String, bytes: ByteArray) {
         ensureDirs(path)
+        val target = url(path)
+        if (directWrite) {
+            put(target, bytes.toRequestBody("application/octet-stream".toMediaType()))
+            return
+        }
         val dir = path.substringBeforeLast('/', "")
         val name = path.substringAfterLast('/')
-        val tempName = ".$name.tmp-${FolderBackend.randomHex16()}"
-        val tempPath = if (dir.isEmpty()) tempName else "$dir/$tempName"
-        val temp = url(tempPath)
-        val target = url(path)
-        put(temp, bytes.toRequestBody("application/octet-stream".toMediaType()))
-        try {
-            send(
-                requestBuilder("MOVE", temp)
-                    .header("Destination", target)
-                    .header("Overwrite", "T")
-                    .build(),
-                "MOVE",
-            ).use { response ->
-                if (response.code !in 200..299) throw statusError(response.code, "MOVE", temp)
+        val body = bytes.toRequestBody("application/octet-stream".toMediaType())
+        while (true) {
+            val prefix = if (hideTemps) "." else ""
+            val tempName = "$prefix$name.tmp-${FolderBackend.randomHex16()}"
+            val tempPath = if (dir.isEmpty()) tempName else "$dir/$tempName"
+            val temp = url(tempPath)
+            val putStatus = send(
+                Request.Builder().url(temp).put(body).also { authorize(it) }.build(),
+                "PUT",
+            ).use { it.code }
+            val moved = when {
+                putStatus == 409 -> false
+                putStatus !in 200..299 -> throw statusError(putStatus, "PUT", temp)
+                else -> send(
+                    requestBuilder("MOVE", temp)
+                        .header("Destination", target)
+                        .header("Overwrite", "T")
+                        .build(),
+                    "MOVE",
+                ).use { response ->
+                    when {
+                        response.code in 200..299 -> true
+                        response.code == 409 -> false
+                        else -> throw statusError(response.code, "MOVE", temp)
+                    }
+                }
             }
-        } catch (e: Exception) {
+            if (moved) return
             runCatching { delete(temp) }
-            throw e
+            if (hideTemps) {
+                hideTemps = false
+                continue
+            }
+            directWrite = true
+            put(target, body)
+            return
         }
     }
 

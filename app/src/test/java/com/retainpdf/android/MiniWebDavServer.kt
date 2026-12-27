@@ -10,8 +10,14 @@ import java.net.URLDecoder
 /**
  * 测试用最小 WebDAV 服务:GET/HEAD/PUT/MKCOL/MOVE/DELETE/PROPFIND(Depth:1),
  * 支持 Range 续传与 Basic 认证。文件落在本地目录,方便断言。
+ * noHiddenFiles=true 模拟坚果云:点开头的隐藏文件名一律 409。
  */
-class MiniWebDavServer(val root: File, private val user: String? = null, private val password: String? = null) {
+class MiniWebDavServer(
+    val root: File,
+    private val user: String? = null,
+    private val password: String? = null,
+    private val noHiddenFiles: Boolean = false,
+) {
     val server = MockWebServer()
 
     fun start(): String {
@@ -26,6 +32,9 @@ class MiniWebDavServer(val root: File, private val user: String? = null, private
                 }
                 val path = URLDecoder.decode(request.path ?: "/", "UTF-8").removePrefix("/")
                 val file = File(root, path)
+                if (noHiddenFiles && path.split('/').any { it.startsWith(".") }) {
+                    return MockResponse().setResponseCode(409)
+                }
                 return when (request.method) {
                     "GET", "HEAD" -> {
                         if (!file.isFile) {
@@ -69,6 +78,9 @@ class MiniWebDavServer(val root: File, private val user: String? = null, private
                     "MOVE" -> {
                         val destination = request.getHeader("Destination") ?: return MockResponse().setResponseCode(400)
                         val destPath = URLDecoder.decode(java.net.URI(destination).path, "UTF-8").removePrefix("/")
+                        if (noHiddenFiles && destPath.split('/').any { it.startsWith(".") }) {
+                            return MockResponse().setResponseCode(409)
+                        }
                         val dest = File(root, destPath)
                         dest.parentFile?.mkdirs()
                         if (dest.exists()) dest.delete()
