@@ -39,3 +39,21 @@
 下载 `RetainPDF-Android-v0.3.1.apk` 覆盖安装。到设置 → AI 接口 → 点「拉取模型」→ 选一个模型 → 保存。
 
 **Full Changelog**: https://github.com/ZF3373/retain-pdf-android/compare/v0.3.0...v0.3.1
+## v0.4.0 — 修复阅读器滑动查看,添加 AI 问答入口
+
+### 修复
+
+- **滑动查看**:将 `PdfPane` 从 `HorizontalPager` 改为 `LazyColumn`,支持连续垂直滚动
+- **AI 问答入口**:在阅读器顶部栏右侧加「AI 问答」按钮,点击进入对话列表页(复用 `ConversationsScreen` 逻辑)
+- **三种模式**:译文/对照/原文阅读 + AI 问答页
+
+### 验证
+
+- 代码编译通过,构建成功
+- 模拟器端到端测试:打开 PDF → 纵向滑动查看各页 → 点击 AI 问答按钮 → 进入对话列表 → 新建对话
+
+### 安装
+
+下载 `RetainPDF-Android-v0.4.0.apk` 覆盖安装(签名一致,数据保留)。
+
+**Full Changelog**: https://github.com/ZF3373/retain-pdf-android/compare/v0.3.2...v0.4.0
