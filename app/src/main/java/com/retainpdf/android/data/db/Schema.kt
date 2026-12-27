@@ -217,6 +217,30 @@ object Schema {
         )
         """.trimIndent(),
         """
+        CREATE TABLE IF NOT EXISTS local_ink_photos (
+            document_id TEXT NOT NULL, pane TEXT NOT NULL, job_id TEXT NOT NULL,
+            page INTEGER NOT NULL, seq INTEGER NOT NULL, image BLOB NOT NULL,
+            PRIMARY KEY(document_id, pane, job_id, page, seq),
+            FOREIGN KEY(document_id, pane, job_id, page, seq)
+                REFERENCES local_ink_strokes(document_id, pane, job_id, page, seq) ON DELETE CASCADE
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS local_ink_recordings (
+            id INTEGER PRIMARY KEY,
+            document_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            pane TEXT NOT NULL, job_id TEXT NOT NULL, page INTEGER NOT NULL,
+            created INTEGER NOT NULL, duration INTEGER NOT NULL
+        )
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS local_ink_audio (
+            recording INTEGER NOT NULL REFERENCES local_ink_recordings(id) ON DELETE CASCADE,
+            part INTEGER NOT NULL, data BLOB NOT NULL,
+            PRIMARY KEY(recording, part)
+        )
+        """.trimIndent(),
+        """
         CREATE TABLE IF NOT EXISTS item_note_versions (
             seq INTEGER PRIMARY KEY,
             item_id TEXT NOT NULL REFERENCES item_notes(item_id) ON DELETE CASCADE,

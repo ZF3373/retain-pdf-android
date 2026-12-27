@@ -18,13 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class InkTool(
-    val color: Int = 0xff2254bc.toInt(),
-    val width: Float = 0.003f,
-    val eraser: Boolean = false,
-    val stylusOnly: Boolean = false,
-)
-
 // 快速退出再打开同一页时，加载必须排在已提交的笔画之后。
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private val inkIo = Dispatchers.IO.limitedParallelism(1)
@@ -33,14 +26,24 @@ internal class ReaderInk(
     private val vm: AppViewModel,
     private val documentId: String,
     private val translationJob: String?,
+    val tools: InkTools,
 ) {
-    var enabled by mutableStateOf(false)
-    var tool by mutableStateOf(InkTool())
+    val enabled get() = tools.enabled
+    var selection by mutableStateOf<InkSelection?>(null)
+    var photo by mutableStateOf<PendingPhoto?>(null)
+
+    fun clearTemporary() {
+        selection = null
+        photo = null
+    }
 
     // 旋屏、切换栏位和翻页都会重建画布。只在本次阅读中保留最近操作的几页，
     // 避免整本书的笔迹和撤销栈一直占用内存。
     private val recent = mutableStateListOf<InkSheet>()
-    private var active: InkSheet? = null
+    // Pointer input can activate a page that is mounted beside the list's
+    // first visible item. Keep this observable so the toolbar follows the
+    // page that actually received the last gesture instead of a stale target.
+    private var active by mutableStateOf<InkSheet?>(null)
 
     fun sheet(pane: BookPane, index: Int): InkSheet {
         val job = if (pane == BookPane.TRANSLATED) translationJob.orEmpty() else ""
@@ -54,16 +57,16 @@ internal class ReaderInk(
      * and side-by-side modes, so layout visibility alone is ambiguous. The
      * reader's current page and mode identify the intended sheet.
      */
-    fun target(page: Int, mode: ReaderMode): InkSheet? {
+    fun target(page: Int, mode: ReaderMode, visible: IntRange): InkSheet? {
         val paneAllowed = when (mode) {
             ReaderMode.SOURCE -> setOf(BookPane.SOURCE)
             ReaderMode.TRANSLATED -> setOf(BookPane.TRANSLATED)
             ReaderMode.SIDE_BY_SIDE -> setOf(BookPane.SOURCE, BookPane.TRANSLATED)
         }
-        val activeSheet = active?.takeIf { it.page.pane in paneAllowed }
-        return activeSheet
-            ?: recent.lastOrNull { it.page.index == page && it.page.pane in paneAllowed }
-            ?: recent.lastOrNull { it.page.pane in paneAllowed }
+        fun InkSheet.available() = attached && history != null && this.page.pane in paneAllowed && this.page.index in visible
+        return active?.takeIf { it.available() }
+            ?: recent.lastOrNull { it.available() && it.page.index == page }
+            ?: recent.lastOrNull { it.available() }
     }
 
     inner class InkSheet(val page: InkPage) {
@@ -81,7 +84,7 @@ internal class ReaderInk(
             if (history != null) return
             try {
                 val saved = withContext(inkIo) { vm.db.use { InkStore(it).load(page) } }
-                history = InkHistory(saved)
+                history = InkHistory(saved, restore = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -102,16 +105,19 @@ internal class ReaderInk(
         }
 
         fun commit(edit: InkEdit) {
+            selection = null
             active = this
             history?.add(edit)?.let(::save)
         }
 
         fun undo() {
+            selection = null
             active = this
             history?.undo()?.let(::save)
         }
 
         fun redo() {
+            selection = null
             active = this
             history?.redo()?.let(::save)
         }
@@ -141,7 +147,7 @@ internal class ReaderInk(
     }
 }
 
-internal class InkHistory(initial: List<InkStroke>) {
+internal class InkHistory(initial: List<InkStroke>, restore: Boolean = false) {
     var strokes by mutableStateOf(initial)
         private set
     private val past = ArrayDeque<InkEdit>()
@@ -151,6 +157,14 @@ internal class InkHistory(initial: List<InkStroke>) {
     var canRedo by mutableStateOf(false)
         private set
     val nextSeq get() = (strokes.lastOrNull()?.seq ?: 0) + 1
+
+    init {
+        // 冷启动只知道仍在纸上的笔画，不能恢复上次会话的擦除和重做。
+        if (restore) {
+            initial.takeLast(64).forEach { past.addLast(InkEdit(listOf(it), erase = false)) }
+            canUndo = past.isNotEmpty()
+        }
+    }
 
     fun add(edit: InkEdit): InkEdit {
         future.clear()
@@ -198,6 +212,7 @@ private fun side(a: Offset, b: Offset, point: Offset) =
 
 /** 检查两次采样之间的整段橡皮路径，快速划过一样能擦掉细线和孤立的点。 */
 internal fun InkStroke.hit(from: Offset, to: Offset, size: IntSize, radius: Float): Boolean {
+    if (photo != null) return false
     var a = points.first().offset(size)
     for (point in points) {
         val b = point.offset(size)

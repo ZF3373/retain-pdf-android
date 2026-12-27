@@ -1,0 +1,13 @@
+allprojects {
+    plugins.withId('com.android.application') {
+        layout.buildDirectory.set(project.file('build/syncqa'))
+        android {
+            buildTypes.debug.applicationIdSuffix = '.syncqa'
+            sourceSets.androidTest.java.srcDir(rootProject.file('tools/smoke/sync'))
+        }
+        dependencies {
+            androidTestImplementation 'androidx.test:runner:1.6.2'
+            androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+        }
+    }
+}

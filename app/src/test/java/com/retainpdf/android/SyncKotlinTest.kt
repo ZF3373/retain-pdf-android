@@ -95,8 +95,15 @@ class SyncKotlinTest {
         val a = device("a")
         val b = device("b")
         a.addBook(doc, job, upload, "succeeded")
-        a.sync()
-        b.sync()
+        a.exec("INSERT INTO collections(collection_id, name, created_at) VALUES('c', 'Offline', 't')")
+        a.exec("INSERT INTO collection_items(collection_id, item_id, added_at) VALUES('c', ?, 't')", doc)
+        // 明确排到书前面，触发提交时外键失败、等待和重试。
+        a.exec("UPDATE sync_dirty SET changed_at = '2020-01-01T00:00:00Z' WHERE kind = 'collection_member'")
+        val sender = a.sync().deviceId
+        val report = b.sync()
+        assertEquals(1, report.parked)
+        assertEquals(0, report.pending)
+        assertEquals(5, report.applied)
         val source = File(b.root, "uploads/$upload/book.pdf")
         val translated = File(b.root, "jobs/$job/rendered/book-translated.pdf")
         assertTrue(source.isFile)
@@ -104,9 +111,25 @@ class SyncKotlinTest {
         b.close()
         devices.remove(b)
         val reopened = device("b")
-        assertTrue(source.isFile)
-        assertTrue(translated.isFile)
-        reopened.sync()
+        // 在再次联网前校验书架、两份 PDF 的索引及同步进度，避免只检查到遗留的文件。
+        assertEquals("Book", reopened.text("""
+            SELECT r.title FROM library_items i JOIN item_files f ON f.item_id = i.item_id
+            JOIN item_references r ON r.item_id = i.item_id JOIN collection_items c ON c.item_id = i.item_id
+            WHERE i.deleted_at IS NULL AND f.file_id = ? AND c.collection_id = 'c'
+        """.trimIndent(), doc))
+        val stored = reopened.text("SELECT stored_path FROM uploads WHERE content_hash = ?", doc)!!
+        val rendered = reopened.text("""
+            SELECT a.relative_path FROM jobs j JOIN job_artifact_entries a ON a.job_id = j.job_id
+            WHERE j.document_id = ? AND j.status = 'succeeded' AND a.artifact_key = 'translated_pdf' AND a.ready = 1
+        """.trimIndent(), doc)!!
+        assertEquals(source, SyncFiles.resolveStored(reopened.root, stored))
+        assertEquals(translated, SyncFiles.resolveStored(reopened.root, rendered))
+        assertEquals("%PDF source", source.readText())
+        assertEquals("%PDF translated", translated.readText())
+        assertEquals(1L, reopened.db.cursor(sender))
+        val again = reopened.sync()
+        assertEquals(0, again.applied)
+        assertEquals(0, again.filesWritten)
         assertTrue(source.isFile)
         assertTrue(translated.isFile)
     }

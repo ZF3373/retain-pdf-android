@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
  * (LibraryTopTabs.tsx / AppBottomBar.tsx / BookCardCover.tsx),
  * 24x24 viewport、1.8~1.9 描边、圆头,与原版观感一致。
  */
-private fun lineIcon(name: String, width: Float = 1.9f, paths: List<String>): ImageVector {
+internal fun lineIcon(name: String, width: Float = 1.9f, paths: List<String>): ImageVector {
     val builder = ImageVector.Builder(
         name = name, defaultWidth = 24.dp, defaultHeight = 24.dp,
         viewportWidth = 24f, viewportHeight = 24f,

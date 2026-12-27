@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
     [string]$Gradle = "gradle",
-    [string]$Adb = "adb"
+    [string]$Adb = "adb",
+    [switch]$SilentRecording
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,7 +17,14 @@ function Invoke-InkAdb {
 
 function Invoke-InkTests([string[]]$Methods, [string]$Resume = "no") {
     $classes = ($Methods | ForEach-Object { "$testClass#$_" }) -join ","
-    $report = Invoke-InkAdb shell am instrument -w -e class $classes -e resume $Resume "$package.test/androidx.test.runner.AndroidJUnitRunner"
+    $silent = "no"
+    if ($Methods -contains "recording") {
+        if (-not $SilentRecording -or -not ((Invoke-InkAdb emu avd hostmicoff) -match '^OK\s*$')) {
+            throw "Host microphone isolation not confirmed. Recording test stopped."
+        }
+        $silent = "yes"
+    }
+    $report = Invoke-InkAdb shell am instrument -w -e class $classes -e resume $Resume -e silentRecording $silent "$package.test/androidx.test.runner.AndroidJUnitRunner"
     $report
     if (-not ($report -match "^OK \($($Methods.Count) tests?\)$")) {
         throw "Ink instrumentation failed or skipped a case."
@@ -39,7 +47,8 @@ try {
     $installed += $package
     Invoke-InkAdb install -t "$apk/androidTest/debug/app-debug-androidTest.apk"
     $installed += "$package.test"
-    Invoke-InkTests -Methods input,isolation,pinchAndRotate,penZoom
+    Invoke-InkTests -Methods input,continuousPen,isolation,pinchAndRotate,penZoom,workspace,tabPositions,media
+    if ($SilentRecording) { Invoke-InkTests -Methods recording }
     Invoke-InkTests -Methods reopen
     Invoke-InkAdb shell am force-stop $package
     Invoke-InkTests -Methods reopen -Resume yes

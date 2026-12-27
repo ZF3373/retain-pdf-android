@@ -9,8 +9,8 @@ import com.retainpdf.android.core.db.Sql
 import com.retainpdf.android.core.db.SqlResult
 
 class AndroidSql(private val db: SQLiteDatabase) : Sql {
-    private var depth = 0
-    private var failed = false
+    private var inTransaction = false
+    private var rollbackCause: Throwable? = null
 
     override fun exec(sql: String, args: List<Any?>) {
         if (args.isEmpty()) db.execSQL(sql) else db.execSQL(sql, args.toTypedArray())
@@ -25,49 +25,45 @@ class AndroidSql(private val db: SQLiteDatabase) : Sql {
     override fun <T> transaction(block: () -> T): T {
         // 不用框架的 beginTransaction:老系统(HarmonyOS 4.2)上它在库已有事务时
         // 直接报 "cannot start a transaction within a transaction"。
-        // 这里自己管深度,外层用 SAVEPOINT(事务内外都能开),内层直接执行。
-        if (depth > 0) {
-            depth += 1
+        // SerializedSql 串行调用。内层共用外层保存点，即使内层异常被捕获也不能报告提交成功。
+        if (inTransaction) {
             try {
                 return block()
-            } catch (e: Exception) {
-                failed = true
+            } catch (e: Throwable) {
+                rollbackCause = e
                 throw e
-            } finally {
-                depth -= 1
             }
         }
         val name = "retainpdf_tx"
-        // 库里已有别的事务(理论不该有,老系统上兜底):只 rollback 到保存点,不释放外层。
-        val insideForeign = db.inTransaction()
         db.execSQL("SAVEPOINT $name")
-        depth = 1
-        failed = false
-        var ok = false
+        inTransaction = true
         try {
             val result = block()
-            ok = true
+            rollbackCause?.let { throw it }
+            // 延迟外键在最外层 RELEASE 时才检查。失败后保存点仍在，必须和写入失败一样回滚，
+            // 否则后续同步都嵌在未提交的事务中，进程退出后书架和同步进度会一起丢失。
+            db.execSQL("RELEASE $name")
             return result
-        } catch (e: SQLiteConstraintException) {
-            if (e.message?.contains("FOREIGN KEY") == true) {
-                throw ForeignKeyException(e.message ?: "foreign key")
-            }
-            throw ConstraintException(e.message ?: "constraint")
-        } finally {
-            depth = 0
+        } catch (e: Throwable) {
             try {
-                if (ok && !failed) {
-                    db.execSQL("RELEASE $name")
-                } else {
-                    db.execSQL("ROLLBACK TO $name")
-                    if (!insideForeign) db.execSQL("RELEASE $name")
-                }
-            } catch (e: SQLiteConstraintException) {
-                if (e.message?.contains("FOREIGN KEY") == true) {
-                    throw ForeignKeyException(e.message ?: "foreign key")
-                }
-                throw ConstraintException(e.message ?: "constraint")
+                // 前导分号避免旧 Android 将 ROLLBACK TO 当作整个框架事务的 ROLLBACK。
+                // ROLLBACK TO 保留目标保存点，随后只释放本层，不提交调用方的外层事务。
+                db.execSQL(";ROLLBACK TO $name")
+                db.execSQL("RELEASE $name")
+            } catch (cleanup: Exception) {
+                // 清理失败时不能让同步引擎按普通缺失父记录继续处理下一条。
+                e.addSuppressed(cleanup)
+                throw IllegalStateException("数据库事务回滚失败", e)
             }
+            if (e is SQLiteConstraintException) {
+                val message = e.message ?: "constraint"
+                if (message.contains("FOREIGN KEY", ignoreCase = true)) throw ForeignKeyException(message)
+                throw ConstraintException(message)
+            }
+            throw e
+        } finally {
+            inTransaction = false
+            rollbackCause = null
         }
     }
 

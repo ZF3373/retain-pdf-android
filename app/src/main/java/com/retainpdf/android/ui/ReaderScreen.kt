@@ -47,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -74,6 +75,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -95,12 +97,21 @@ private data class OpenBook(
 
 @Composable
 internal fun ReaderScreen(vm: AppViewModel, request: ReaderRequest, onBack: () -> Unit) {
-    val id = request.documentId
     val context = LocalContext.current.applicationContext
+    val preferences = remember { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
+    val tabs = remember(request) { ReaderTabs(InkTools(preferences), request) }
+    BackHandler(onBack = onBack)
+    ReaderWorkspace(vm, tabs) { current -> ReaderDocument(vm, current, tabs, preferences, onBack) }
+}
+
+@Composable
+private fun ReaderDocument(
+    vm: AppViewModel, request: ReaderRequest, tabs: ReaderTabs,
+    preferences: android.content.SharedPreferences, onBack: () -> Unit,
+) {
+    val id = request.documentId
     val skin = LocalRetainColors.current
     var opened by remember(request) { mutableStateOf<OpenBook?>(null) }
-    val preferences = remember { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
-    BackHandler(onBack = onBack)
 
     LaunchedEffect(request) {
         var source: PdfDocumentHolder? = null
@@ -157,7 +168,8 @@ internal fun ReaderScreen(vm: AppViewModel, request: ReaderRequest, onBack: () -
         return
     }
     key(request) {
-        ReaderContent(vm, id, session, onBack) { mode, position ->
+        val ink = remember(session) { tabs.ink(vm, session.translationJob) }
+        ReaderContent(vm, id, session, ink, onBack) { mode, position ->
             preferences.edit().putString("$id.mode", mode.name)
                 .putInt("$id.page", position.page).putFloat("$id.fraction", position.fraction).apply()
         }
@@ -175,6 +187,7 @@ private fun ReaderContent(
     vm: AppViewModel,
     documentId: String,
     session: OpenBook,
+    ink: ReaderInk,
     onBack: () -> Unit,
     save: (ReaderMode, ReaderPosition) -> Unit,
 ) {
@@ -196,8 +209,21 @@ private fun ReaderContent(
     var visitedPages by remember { mutableStateOf(listOf(position.page)) }
     var favoritePage by remember { mutableStateOf<Int?>(null) }
     var showJump by remember { mutableStateOf(false) }
-    val ink = remember { ReaderInk(vm, documentId, session.translationJob) }
-    BackHandler(enabled = ink.enabled) { ink.enabled = false }
+    val tools = ink.tools
+    val media = rememberInkMedia(vm, ink)
+    fun finishWriting() {
+        media.audio.finish()
+        ink.clearTemporary()
+        tools.panel = null
+        tools.enabled = false
+    }
+    BackHandler(enabled = ink.enabled) {
+        when {
+            ink.photo != null || ink.selection != null -> ink.clearTemporary()
+            tools.panel != null -> tools.panel = null
+            else -> finishWriting()
+        }
+    }
     BackHandler(enabled = panel != null) { panel = null }
     // DisposableEffect 只创建一次，使用最新值避免快速返回时保存到初始页或初始模式。
     val latestMode by rememberUpdatedState(mode)
@@ -233,14 +259,23 @@ private fun ReaderContent(
         val panelWidth = if (maxWidth < 600.dp) maxWidth * 0.9f else 360.dp
         val compact = maxWidth < 750.dp
         // 初始页由 LazyListState 构造器设置。没有挂载列表时调用 scrollToItem 会一直等待布局。
-        val listState = remember(mode, maxWidth) { LazyListState(position.page) }
+        val listState = remember(mode, maxWidth, ink.enabled) { LazyListState(position.page) }
+        val initial = remember(listState) { position }
+        var pendingPanes by remember(listState) {
+            mutableStateOf(if (initial.fraction > 0f) pages.panes(mode, initial.page) else emptyList())
+        }
         LaunchedEffect(listState) {
-            val initial = position
             if (initial.fraction > 0f) {
+                // 占位图沿用首页比例。等目标行的各栏实际排版后再换算偏移，用户先翻页则取消恢复。
                 val height = snapshotFlow {
-                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == initial.page }?.size ?: 0
-                }.first { it > 0 }
-                listState.scrollToItem(initial.page, initial.offset(height))
+                    when {
+                        listState.isScrollInProgress || listState.firstVisibleItemIndex != initial.page -> 0
+                        pendingPanes.isNotEmpty() -> null
+                        else -> listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == initial.page }?.size
+                    }
+                }.filterNotNull().first()
+                pendingPanes = emptyList()
+                if (height > 0) listState.scrollToItem(initial.page, initial.offset(height))
             }
             snapshotFlow { if (listState.isScrollInProgress) null else listState.position() }.collect { current ->
                 if (current != null) {
@@ -257,6 +292,7 @@ private fun ReaderContent(
             }
         }
         fun changeMode(next: ReaderMode, target: ReaderPosition) {
+            ink.clearTemporary()
             position = target.bounded(pages.count(next))
             mode = next
             panel = null
@@ -278,12 +314,16 @@ private fun ReaderContent(
                 if (mode != next) changeMode(next, listState.position() ?: position)
             }
         }
+        val lastVisible by remember(listState) {
+            derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+        }
+        val sheet = if (ink.enabled) ink.target(currentPage, mode, currentPage..(lastVisible ?: currentPage)) else null
         Column(Modifier.fillMaxSize().background(skin.bg)) {
-            Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = 6.dp)) {
+            if (ink.enabled) {
+                InkHeader(ink, sheet, media, currentPage, pageCount, { showJump = true }, ::finishWriting, onBack, modeButtons)
+            } else Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = 6.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReaderChromeButton(RetainIcons.Back, "返回") {
-                        if (ink.enabled) ink.enabled = false else onBack()
-                    }
+                    ReaderChromeButton(RetainIcons.Back, "返回", onBack)
                     Text(
                         book?.title ?: "阅读", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
@@ -300,14 +340,14 @@ private fun ReaderContent(
                         panel = ReaderPanel.SIDEBAR
                     }
                     ReaderChromeButton(RetainIcons.BookmarkPlus, "收藏本页") { favoritePage = currentPage }
-                    ReaderChromeButton(
-                        if (ink.enabled) RetainIcons.Check else RetainIcons.Edit,
-                        if (ink.enabled) "完成书写" else "手写批注",
-                    ) { ink.enabled = !ink.enabled }
+                    ReaderChromeButton(RetainIcons.Edit, "手写批注") {
+                        tools.enabled = true
+                        tools.action = InkAction.DRAW
+                        tools.panel = InkPanel.BRUSH
+                    }
                     ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = ReaderPanel.AI }
                 }
                 if (compact) Box(Modifier.align(Alignment.CenterHorizontally)) { modeButtons() }
-                if (ink.enabled) InkToolbar(ink, currentPage, mode)
             }
             if (mode == ReaderMode.SIDE_BY_SIDE) {
                 Row {
@@ -315,13 +355,25 @@ private fun ReaderContent(
                     Box(Modifier.weight(1f)) { PaneLabel("译文") }
                 }
             }
-            PdfPages(
-                source.takeIf { mode != ReaderMode.TRANSLATED },
-                translated.takeIf { mode != ReaderMode.SOURCE },
-                listState,
-                ink,
-                Modifier.fillMaxSize(),
-            )
+            Box(Modifier.fillMaxSize().background(if (ink.enabled) InkCanvasColor else skin.bg)) {
+                PdfPages(
+                    source.takeIf { mode != ReaderMode.TRANSLATED },
+                    translated.takeIf { mode != ReaderMode.SOURCE },
+                    listState,
+                    ink,
+                    Modifier.fillMaxSize().padding(end = if (ink.enabled) 60.dp else 0.dp),
+                    onPageReady = if (pendingPanes.isEmpty()) null else { pane, page ->
+                        if (page == initial.page) pendingPanes = pendingPanes - pane
+                    },
+                )
+                if (ink.enabled) {
+                    InkToolbar(ink, sheet, media, vm::toast,
+                        onSearch = { panel = ReaderPanel.SIDEBAR },
+                        onBookmark = { favoritePage = currentPage },
+                        onChat = { panel = ReaderPanel.AI },
+                        onJump = { showJump = true }, modes = modeButtons)
+                }
+            }
         }
         if (panel != null) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).clickable(

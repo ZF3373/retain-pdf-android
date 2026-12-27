@@ -35,9 +35,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
@@ -50,6 +52,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+internal data class RenderedPage(val bitmap: Bitmap, val widthPt: Int)
 
 /** 单个渲染器只能同时打开一页。文件的打开、渲染和关闭都在 IO 线程完成。 */
 internal class PdfDocumentHolder(val file: File) : AutoCloseable {
@@ -80,7 +84,7 @@ internal class PdfDocumentHolder(val file: File) : AutoCloseable {
         }
     }
 
-    suspend fun render(pageIndex: Int, widthPx: Int): Bitmap = withContext(Dispatchers.IO) {
+    suspend fun render(pageIndex: Int, widthPx: Int): RenderedPage = withContext(Dispatchers.IO) {
         synchronized(renderer) {
             ensureActive()
             renderer.openPage(pageIndex).use { page ->
@@ -88,7 +92,7 @@ internal class PdfDocumentHolder(val file: File) : AutoCloseable {
                 val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
                 bitmap.eraseColor(android.graphics.Color.WHITE)
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bitmap
+                RenderedPage(bitmap, page.width)
             }
         }
     }
@@ -122,10 +126,11 @@ internal fun PdfPages(
     state: LazyListState,
     ink: ReaderInk,
     modifier: Modifier = Modifier,
+    onPageReady: ((BookPane, Int) -> Unit)? = null,
 ) {
     val total = maxOf(source?.pageCount ?: 0, translated?.pageCount ?: 0)
     val skin = LocalRetainColors.current
-    BoxWithConstraints(modifier.background(skin.bg)) {
+    BoxWithConstraints(modifier.background(if (ink.enabled) InkCanvasColor else skin.bg)) {
         val viewportHeight = maxHeight
         val gap = 8.dp
         val columns = if (source != null && translated != null) 2 else 1
@@ -146,10 +151,10 @@ internal fun PdfPages(
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
                     if (source != null) {
-                        PdfPage(source, BookPane.SOURCE, page, width, ink, Modifier.weight(1f))
+                        PdfPage(source, BookPane.SOURCE, page, width, ink, Modifier.weight(1f), onPageReady)
                     }
                     if (translated != null) {
-                        PdfPage(translated, BookPane.TRANSLATED, page, width, ink, Modifier.weight(1f))
+                        PdfPage(translated, BookPane.TRANSLATED, page, width, ink, Modifier.weight(1f), onPageReady)
                     }
                 }
             }
@@ -158,7 +163,10 @@ internal fun PdfPages(
 }
 
 @Composable
-private fun PdfPage(holder: PdfDocumentHolder, pane: BookPane, page: Int, width: Int, ink: ReaderInk, modifier: Modifier) {
+private fun PdfPage(
+    holder: PdfDocumentHolder, pane: BookPane, page: Int, width: Int, ink: ReaderInk, modifier: Modifier,
+    onPageReady: ((BookPane, Int) -> Unit)?,
+) {
     val skin = LocalRetainColors.current
     val label = pane.label
     if (page >= holder.pageCount) {
@@ -167,7 +175,7 @@ private fun PdfPage(holder: PdfDocumentHolder, pane: BookPane, page: Int, width:
         }
         return
     }
-    var bitmap by remember(holder, page, width) { mutableStateOf<Bitmap?>(null) }
+    var bitmap by remember(holder, page, width) { mutableStateOf<RenderedPage?>(null) }
     var failed by remember(holder, page, width) { mutableStateOf(false) }
     LaunchedEffect(holder, page, width) {
         try {
@@ -179,9 +187,12 @@ private fun PdfPage(holder: PdfDocumentHolder, pane: BookPane, page: Int, width:
         }
     }
     val image = bitmap
-    val ratio = if (image == null) holder.aspectRatio else image.width.toFloat() / image.height
+    val ratio = if (image == null) holder.aspectRatio else image.bitmap.width.toFloat() / image.bitmap.height
+    val ready = if (onPageReady != null && (image != null || failed)) {
+        Modifier.onGloballyPositioned { onPageReady(pane, page) }
+    } else Modifier
     Box(
-        modifier.aspectRatio(ratio).shadow(3.dp).background(skin.readerPage).clipToBounds(),
+        modifier.aspectRatio(ratio).then(ready).shadow(3.dp).background(skin.readerPage).clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -197,7 +208,7 @@ private fun PdfPage(holder: PdfDocumentHolder, pane: BookPane, page: Int, width:
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun ZoomablePage(image: Bitmap, description: String, ink: ReaderInk, sheet: ReaderInk.InkSheet) {
+private fun ZoomablePage(image: RenderedPage, description: String, ink: ReaderInk, sheet: ReaderInk.InkSheet) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -229,7 +240,8 @@ private fun ZoomablePage(image: Bitmap, description: String, ink: ReaderInk, she
                 translationY = offset.y
             },
     ) {
-        Image(image.asImageBitmap(), description, Modifier.fillMaxSize())
-        InkOverlay(ink, sheet, scale, ::transformPage)
+        Image(image.bitmap.asImageBitmap(), description, Modifier.fillMaxSize())
+        if (ink.enabled) Box(Modifier.fillMaxSize().background(Color(0x0EFFCE72)))
+        InkOverlay(ink, sheet, image.widthPt, scale, ::transformPage)
     }
 }
