@@ -8,9 +8,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -59,11 +62,10 @@ class PdfDocumentHolder(file: File) : AutoCloseable {
     }
 }
 
-/** 单个 PDF 的翻页视图;pageState 由外部持有以便双栏同步翻页。 */
+/** 单个 PDF 的视图:垂直滚动支持。 */
 @Composable
 fun PdfPane(
     file: File?,
-    pagerState: PagerState,
     modifier: Modifier = Modifier,
     emptyText: String = "没有文件",
 ) {
@@ -84,19 +86,21 @@ fun PdfPane(
         }
     }
     val skin = LocalRetainColors.current
-    Box(modifier.background(skin.bg)) {
+    Box(modifier.background(skin.bg).fillMaxSize()) {
         val current = holder
         when {
             file == null -> Text(emptyText, Modifier.align(Alignment.Center), color = skin.muted)
             error != null -> Text("打开失败: $error", Modifier.align(Alignment.Center).padding(16.dp), color = skin.danger)
             current == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = skin.accent)
             else -> {
-                HorizontalPager(
-                    state = pagerState,
+                LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    beyondViewportPageCount = 1,
-                ) { page ->
-                    PdfPage(current, page, Modifier.fillMaxSize())
+                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                ) {
+                    items(current.renderer.pageCount) { page ->
+                        PdfPage(current, page, Modifier.fillMaxWidth().padding(8.dp))
+                    }
                 }
             }
         }
@@ -106,7 +110,6 @@ fun PdfPane(
 @Composable
 private fun PdfPage(holder: PdfDocumentHolder, pageIndex: Int, modifier: Modifier) {
     var bitmap by remember(holder, pageIndex) { mutableStateOf<Bitmap?>(null) }
-    val density = androidx.compose.ui.platform.LocalDensity.current
     LaunchedEffect(holder, pageIndex) {
         bitmap = withContext(Dispatchers.IO) {
             runCatching { holder.render(pageIndex, 1600) }.getOrNull()
@@ -117,6 +120,7 @@ private fun PdfPage(holder: PdfDocumentHolder, pageIndex: Int, modifier: Modifie
     var offsetY by remember { mutableStateOf(0f) }
     Box(
         modifier
+            .verticalScroll(rememberScrollState())
             .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     val newScale = (scale * zoom).coerceIn(1f, 5f)
@@ -141,7 +145,7 @@ private fun PdfPage(holder: PdfDocumentHolder, pageIndex: Int, modifier: Modifie
                 contentDescription = "第 ${pageIndex + 1} 页",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(8.dp)
                     .shadow(4.dp, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
                     .background(LocalRetainColors.current.readerPage)

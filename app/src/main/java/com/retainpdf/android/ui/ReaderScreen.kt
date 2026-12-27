@@ -189,19 +189,19 @@ fun ReaderScreen(vm: AppViewModel, documentId: String, onBack: () -> Unit) {
         } else {
             when (mode) {
                 ReaderMode.TRANSLATED -> PdfPane(
-                    translated?.second, pagerA, Modifier.fillMaxSize(),
+                    translated?.second, Modifier.fillMaxSize(),
                     emptyText = "这本书还没有译文。在电脑版翻译后同步过来。",
                 )
-                ReaderMode.SOURCE -> PdfPane(source, pagerA, Modifier.fillMaxSize(), emptyText = "原文文件还没同步到本机")
+                ReaderMode.SOURCE -> PdfPane(source, Modifier.fillMaxSize(), emptyText = "原文文件还没同步到本机")
                 ReaderMode.SIDE_BY_SIDE -> Row(Modifier.fillMaxSize()) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         PaneLabel("原文")
-                        PdfPane(source, pagerA, Modifier.fillMaxSize(), emptyText = "原文还没同步到本机")
+                        PdfPane(source, Modifier.fillMaxSize(), emptyText = "原文还没同步到本机")
                     }
                     Box(Modifier.width(1.dp).fillMaxHeight().background(skin.line))
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         PaneLabel("译文")
-                        PdfPane(translated?.second, pagerB, Modifier.fillMaxSize(), emptyText = "译文还没同步到本机")
+                        PdfPane(translated?.second, Modifier.fillMaxSize(), emptyText = "译文还没同步到本机")
                     }
                 }
             }
