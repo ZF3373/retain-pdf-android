@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.retainpdf.android.data.AppDatabase
+import com.retainpdf.android.data.AiChat
+import com.retainpdf.android.data.AiSettings
 import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.CollectionRow
 import com.retainpdf.android.data.ConversationRow
@@ -24,6 +26,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val db = AppDatabase.get(app)
     val library = Library(db)
     val sync = SyncManager.get(app)
+    val ai = AiChat(db)
 
     private val _books = MutableStateFlow<List<BookRow>>(emptyList())
     val books: StateFlow<List<BookRow>> = _books
@@ -35,6 +38,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val glossaries: StateFlow<List<GlossaryRow>> = _glossaries
     private val _conversations = MutableStateFlow<List<ConversationRow>>(emptyList())
     val conversations: StateFlow<List<ConversationRow>> = _conversations
+    private val _aiSettings = MutableStateFlow(ai.settings())
+    val aiSettings: StateFlow<AiSettings> = _aiSettings
+    private val _chatMessages = MutableStateFlow<List<MessageRow>>(emptyList())
+    val chatMessages: StateFlow<List<MessageRow>> = _chatMessages
+    private val _chatStreaming = MutableStateFlow<String?>(null)
+    val chatStreaming: StateFlow<String?> = _chatStreaming
+    private val _chatBusy = MutableStateFlow(false)
+    val chatBusy: StateFlow<Boolean> = _chatBusy
+    private val _aiTesting = MutableStateFlow(false)
+    val aiTesting: StateFlow<Boolean> = _aiTesting
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast
     private val _importing = MutableStateFlow(false)
@@ -209,6 +222,78 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun messages(conversationId: String): List<MessageRow> = library.messages(conversationId)
+
+    fun refreshAiSettings() {
+        _aiSettings.value = ai.settings()
+    }
+
+    fun saveAiSettings(provider: String, baseUrl: String, model: String, protocol: String, apiKey: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ai.saveSettings(provider, baseUrl, model, protocol, apiKey)
+            refreshAiSettings()
+            _toast.value = "AI 接口已保存(Key 只存本机,不参与同步)"
+        }
+    }
+
+    fun testAiConnection(provider: String, baseUrl: String, model: String, protocol: String, apiKey: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _aiTesting.value = true
+            try {
+                ai.saveSettings(provider, baseUrl, model, protocol, apiKey)
+                refreshAiSettings()
+                val latency = ai.probe()
+                _toast.value = "AI 接口连接成功(${latency}ms)"
+            } catch (e: Exception) {
+                _toast.value = "AI 接口检测失败: ${e.message}"
+            } finally {
+                _aiTesting.value = false
+            }
+        }
+    }
+
+    fun loadChat(conversationId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _chatMessages.value = library.messages(conversationId)
+        }
+    }
+
+    /** 开新对话:全局或按书;返回对话编号。 */
+    fun newConversation(documentId: String?, title: String, onOpen: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val id = ai.ensureMainConversation(documentId, title)
+            _conversations.value = library.conversations()
+            onOpen(id)
+        }
+    }
+
+    fun askAi(conversationId: String, bookTitle: String?, question: String) {
+        if (_chatBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _chatBusy.value = true
+            _chatStreaming.value = ""
+            try {
+                _chatMessages.value = library.messages(conversationId)
+                ai.ask(conversationId, bookTitle, question) { delta ->
+                    _chatStreaming.value = (_chatStreaming.value ?: "") + delta
+                }
+            } catch (e: Exception) {
+                _toast.value = "AI 回答失败: ${e.message}"
+            } finally {
+                _chatStreaming.value = null
+                _chatBusy.value = false
+                _chatMessages.value = library.messages(conversationId)
+                _conversations.value = library.conversations()
+            }
+        }
+    }
+
+    fun deleteConversation(conversationId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ai.deleteConversation(conversationId)
+            _conversations.value = library.conversations()
+            _toast.value = "对话已删除,同步后其它设备也会删除"
+        }
+    }
 
     fun syncNow() {
         viewModelScope.launch {

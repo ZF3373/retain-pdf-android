@@ -135,6 +135,54 @@ class SyncKotlinTest {
     }
 
     @Test
+    fun aiConversationAndMessagesSyncBetweenDevices() {
+        val a = device("a")
+        val b = device("b")
+        // 平板上开全局主对话、问一句、答一句(与 AiChat 落库相同的行)。
+        a.exec(
+            "INSERT INTO ask_conversations(conversation_id, kind, status, title, created_at, updated_at) VALUES('conv-main-global-0001', 'main', 'open', '全局对话', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')",
+        )
+        a.exec(
+            "INSERT INTO ask_conversation_messages(message_id, conversation_id, seq, role, text, agent_id, created_at, status) VALUES('msg-20261001000000-aaaa01', 'conv-main-global-0001', 1, 'user', '什么是 PSO?', 'retainpdf', '2026-10-01T00:00:01Z', 'complete')",
+        )
+        a.exec(
+            "INSERT INTO ask_conversation_messages(message_id, conversation_id, seq, role, text, agent_id, created_at, status) VALUES('msg-20261001000000-aaaa02', 'conv-main-global-0001', 2, 'assistant', '粒子群优化。', 'retainpdf', '2026-10-01T00:00:02Z', 'complete')",
+        )
+        val sent = a.sync()
+        assertEquals(3, sent.exported)
+        val got = b.sync()
+        assertEquals(3, got.applied)
+        assertEquals(0, got.pending)
+        assertEquals("全局对话", b.text("SELECT title FROM ask_conversations WHERE conversation_id = 'conv-main-global-0001'"))
+        assertEquals("什么是 PSO?", b.text("SELECT text FROM ask_conversation_messages WHERE seq = 1"))
+        assertEquals("粒子群优化。", b.text("SELECT text FROM ask_conversation_messages WHERE seq = 2"))
+        // 电脑版接着聊,平板收到。
+        b.exec(
+            "INSERT INTO ask_conversation_messages(message_id, conversation_id, seq, role, text, created_at, status) VALUES('msg-20261001000000-bbbb01', 'conv-main-global-0001', 3, 'user', '再讲讲', '2026-10-01T00:01:00Z', 'complete')",
+        )
+        b.sync()
+        a.sync()
+        assertEquals("再讲讲", a.text("SELECT text FROM ask_conversation_messages WHERE seq = 3"))
+        // streaming 的消息不发,定稿后才发。
+        a.exec(
+            "INSERT INTO ask_conversation_messages(message_id, conversation_id, seq, role, text, created_at, status) VALUES('msg-20261001000000-aaaa03', 'conv-main-global-0001', 4, 'assistant', '答到一半', '2026-10-01T00:02:00Z', 'streaming')",
+        )
+        a.sync()
+        b.sync()
+        assertEquals(0, b.count("SELECT COUNT(*) FROM ask_conversation_messages WHERE message_id = 'msg-20261001000000-aaaa03'").toInt())
+        a.exec("UPDATE ask_conversation_messages SET status = 'complete', text = '答完了' WHERE message_id = 'msg-20261001000000-aaaa03'")
+        a.sync()
+        b.sync()
+        assertEquals("答完了", b.text("SELECT text FROM ask_conversation_messages WHERE message_id = 'msg-20261001000000-aaaa03'"))
+        // 删除对话:两边级联删。
+        a.exec("DELETE FROM ask_conversations WHERE conversation_id = 'conv-main-global-0001'")
+        a.sync()
+        b.sync()
+        assertEquals(0, b.count("SELECT COUNT(*) FROM ask_conversations").toInt())
+        assertEquals(0, b.count("SELECT COUNT(*) FROM ask_conversation_messages").toInt())
+    }
+
+    @Test
     fun laterEditOfSameFieldWinsEverywhere() {
         val a = device("a")
         val b = device("b")

@@ -68,7 +68,15 @@ data class ConversationRow(
     val status: String,
 )
 
-data class MessageRow(val messageId: String, val seq: Int, val role: String, val content: String, val createdAt: String)
+data class MessageRow(
+    val messageId: String,
+    val seq: Int,
+    val role: String,
+    val content: String,
+    val createdAt: String,
+    val status: String = "complete",
+    val error: String? = null,
+)
 
 /** 书库读写。写入走业务表,触发器自动记 sync_dirty,同步时发出。 */
 class Library(private val db: AppDatabase) {
@@ -476,8 +484,14 @@ class Library(private val db: AppDatabase) {
 
     fun messages(conversationId: String): List<MessageRow> = read { sql ->
         sql.query(
-            "SELECT message_id, seq, role, text, created_at FROM ask_conversation_messages WHERE conversation_id = ? AND superseded_at IS NULL ORDER BY seq",
+            "SELECT message_id, seq, role, text, created_at, status, error_json FROM ask_conversation_messages WHERE conversation_id = ? AND superseded_at IS NULL ORDER BY seq",
             listOf(conversationId),
-        ).rows.map { MessageRow(it[0] as String, (it[1] as Number).toInt(), it[2] as String, it[3] as String, it[4] as String) }
+        ).rows.map {
+            MessageRow(
+                it[0] as String, (it[1] as Number).toInt(), it[2] as String, it[3] as String, it[4] as String,
+                it[5] as String,
+                (it[6] as? String)?.let { raw -> runCatching { org.json.JSONObject(raw).optString("message") }.getOrNull() },
+            )
+        }
     }
 }

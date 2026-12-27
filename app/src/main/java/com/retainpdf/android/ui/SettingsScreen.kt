@@ -111,6 +111,10 @@ fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
 
+        // ---- AI 接口 ----
+        AiSettingsSection(vm)
+        Spacer(Modifier.height(16.dp))
+
         // ---- 同步 ----
         SyncScreen(vm)
         Spacer(Modifier.height(96.dp))
