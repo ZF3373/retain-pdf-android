@@ -16,7 +16,7 @@ import java.sql.DriverManager
 
 /**
  * v0.1.0(电脑版 v29 表结构、格式 3)的老库升级:
- * 本机数据迁移到新表后照常同步;老格式的记录电脑版(格式 8)也认得(upgrade_legacy_sync_record)。
+ * 本机数据迁移到新表后照常同步;老格式的记录电脑版(格式 7)也认得(upgrade_legacy_sync_record)。
  */
 class LegacyUpgradeTest {
     private lateinit var base: File

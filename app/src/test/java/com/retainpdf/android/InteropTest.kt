@@ -14,7 +14,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Rust 原版引擎(上游最新源码,格式 8)↔ Kotlin 移植引擎互通:
+ * Rust 原版引擎(上游已发布版 v2026.12.26,格式 7)↔ Kotlin 移植引擎互通:
  * 一台「电脑版」(编译自仓库源码的 interop-check)与一台「安卓版」(本仓库 Kotlin 引擎)
  * 通过同一个同步文件夹交换书库,双向验证合并结果。
  */

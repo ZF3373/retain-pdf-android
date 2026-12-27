@@ -12,7 +12,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
-/** 两台 Kotlin 设备通过普通目录同步(对照电脑版 sync/tests.rs、reading_tests.rs 的场景,格式 8)。 */
+/** 两台 Kotlin 设备通过普通目录同步(对照电脑版 sync/tests.rs、reading_tests.rs 的场景,格式 7)。 */
 class SyncKotlinTest {
     private lateinit var base: File
     private lateinit var folder: File
@@ -46,7 +46,7 @@ class SyncKotlinTest {
         val sent = a.sync()
         assertEquals(3, sent.exported)
         assertTrue(File(folder, "format.json").isFile)
-        assertEquals(8, org.json.JSONObject(File(folder, "format.json").readText()).getInt("version"))
+        assertEquals(7, org.json.JSONObject(File(folder, "format.json").readText()).getInt("version"))
 
         val got = b.sync()
         assertEquals(3, got.applied)
@@ -88,6 +88,31 @@ class SyncKotlinTest {
         val again = a.sync()
         assertEquals(0, again.exported)
         assertEquals(0, again.applied)
+    }
+
+    @Test
+    fun emptyVersion8FolderIsDowngradedTo7() {
+        // 早期版本抢跑标了 8、还没写任何设备数据的文件夹:降回 7,电脑版(已发布版)能用。
+        folder.mkdirs()
+        File(folder, "format.json").writeText(
+            """{"format":"retain-pdf-sync","version":8,"folder_id":"abcd1234abcd1234"}""",
+        )
+        val a = device("a")
+        a.sync()
+        assertEquals(7, org.json.JSONObject(File(folder, "format.json").readText()).getInt("version"))
+        assertEquals("abcd1234abcd1234", org.json.JSONObject(File(folder, "format.json").readText()).getString("folder_id"))
+    }
+
+    @Test
+    fun version8FolderWithDevicesIsRejected() {
+        folder.mkdirs()
+        File(folder, "format.json").writeText(
+            """{"format":"retain-pdf-sync","version":8,"folder_id":"abcd1234abcd1234"}""",
+        )
+        File(folder, "devices/0123456789abcdef").mkdirs()
+        val a = device("a")
+        val error = runCatching { a.sync() }.exceptionOrNull()
+        assertTrue("应当提示格式太新: $error", error?.message?.contains("比这个版本新") == true)
     }
 
     @Test

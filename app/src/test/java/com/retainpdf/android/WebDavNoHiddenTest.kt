@@ -64,7 +64,7 @@ class WebDavNoHiddenTest {
         val store = SyncStore(backend, File(base, "work"))
         val (folderId, version) = store.ensureVersion()
         assertTrue(folderId.isNotEmpty())
-        assertEquals(8L, version)
+        assertEquals(7L, version)
 
         store.writeDevice("dev0001", "tablet")
         val lines = listOf("{\"kind\":\"x\"}")

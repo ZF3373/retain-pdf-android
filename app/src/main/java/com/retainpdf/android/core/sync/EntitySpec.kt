@@ -1,6 +1,6 @@
 package com.retainpdf.android.core.sync
 
-/** 同步实体:根表 + 子表,与电脑版 db/sync.rs 的 entity_spec 一致(格式 8,数据库 v52)。 */
+/** 同步实体:根表 + 子表,与电脑版 db/sync.rs 的 entity_spec 一致(格式 7,数据库 v52)。 */
 object EntitySpec {
     data class Table(val name: String, val keyColumns: List<String>)
 

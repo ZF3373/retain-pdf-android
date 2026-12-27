@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-retainpdf-data = { path = "../../../../retain-pdf-src/backend/packages/retainpdf-data" }
+retainpdf-data = { path = "../../../../retain-pdf-release/backend/packages/retainpdf-data" }
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde_json = "1"
 anyhow = "1"

@@ -1,7 +1,7 @@
 package com.retainpdf.android.data.db
 
 /**
- * 同步记账表与触发器,与电脑版 v17–v56 迁移一致(格式 8)。
+ * 同步记账表与触发器,与电脑版 v17–v56 迁移一致(格式 7)。
  * 触发器把业务表的增删改记成「哪个实体变了」;应用别的设备的改动时
  * sync_apply_guard 里有一行,触发器不记;可缺的外键置空时记进 sync_missing_refs,目标到了补上。
  */

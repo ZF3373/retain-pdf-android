@@ -46,6 +46,15 @@ class SyncStore(private val backend: SyncBackend, private val workDir: File) {
                 }
                 val version = value.optLong("version", 0)
                 if (version > SYNC_FORMAT_VERSION) {
+                    // 早期安卓版本抢跑过未发布的格式 8。文件夹里还没有任何设备数据时
+                    // 安全降回 7,让已发布的电脑版能继续用;有数据则不能降,提示换文件夹。
+                    if (version == 8L && deviceIds().isEmpty()) {
+                        val folderId = value.optString("folder_id", "").ifEmpty {
+                            throw IllegalStateException("${backend.describe()} 的 format.json 缺少 folder_id")
+                        }
+                        upgradeFormat(folderId)
+                        return folderId to SYNC_FORMAT_VERSION
+                    }
                     throw IllegalStateException("同步文件夹的格式($version)比这个版本新,请先更新 RetainPDF")
                 }
                 if (version < OLDEST_READABLE_VERSION) {
@@ -319,7 +328,8 @@ class SyncStore(private val backend: SyncBackend, private val workDir: File) {
 
     companion object {
         const val SYNC_FORMAT = "retain-pdf-sync"
-        const val SYNC_FORMAT_VERSION = 8L
+        /** 对齐电脑版最新已发布版 v2026.12.26(格式 7);格式 8 尚未发布,不抢跑。 */
+        const val SYNC_FORMAT_VERSION = 7L
         const val OLDEST_READABLE_VERSION = 2L
 
         fun segmentPath(device: String, segment: Long): String =
