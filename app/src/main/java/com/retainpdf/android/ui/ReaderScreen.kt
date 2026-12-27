@@ -87,6 +87,7 @@ private data class OpenBook(
     val book: BookRow?,
     val source: PdfDocumentHolder?,
     val translated: PdfDocumentHolder?,
+    val translationJob: String?,
     val mode: ReaderMode,
     val position: ReaderPosition,
     val error: String?,
@@ -116,7 +117,8 @@ internal fun ReaderScreen(vm: AppViewModel, request: ReaderRequest, onBack: () -
             val result = withContext(Dispatchers.IO) {
                 val book = vm.library.book(id)
                 source = open(book?.let { vm.library.sourcePdf(it) }, "原文")
-                translated = open(vm.translatedPdf(id)?.second, "译文")
+                val translation = vm.translatedPdf(id)
+                translated = open(translation?.second, "译文")
                 val pages = ReaderPages(source?.pageCount ?: 0, translated?.pageCount ?: 0)
                 val savedMode = preferences.getString("$id.mode", null)
                 val preferred = request.pane?.let { ReaderMode.single(it) }
@@ -126,7 +128,7 @@ internal fun ReaderScreen(vm: AppViewModel, request: ReaderRequest, onBack: () -
                     preferences.getInt("$id.page", 0), preferences.getFloat("$id.fraction", 0f),
                 )
                 if (request.pane != null && mode != preferred) error = "收藏所在的${request.pane.label}暂不可用，已打开${mode.label}"
-                OpenBook(book, source, translated, mode, initial.bounded(pages.count(mode)), error)
+                OpenBook(book, source, translated, translation?.first, mode, initial.bounded(pages.count(mode)), error)
             }
             opened = result
             if (result.source != null || result.translated != null) {
@@ -194,6 +196,8 @@ private fun ReaderContent(
     var visitedPages by remember { mutableStateOf(listOf(position.page)) }
     var favoritePage by remember { mutableStateOf<Int?>(null) }
     var showJump by remember { mutableStateOf(false) }
+    val ink = remember { ReaderInk(vm, documentId, session.translationJob) }
+    BackHandler(enabled = ink.enabled) { ink.enabled = false }
     BackHandler(enabled = panel != null) { panel = null }
     // DisposableEffect 只创建一次，使用最新值避免快速返回时保存到初始页或初始模式。
     val latestMode by rememberUpdatedState(mode)
@@ -277,7 +281,9 @@ private fun ReaderContent(
         Column(Modifier.fillMaxSize().background(skin.bg)) {
             Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = 6.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReaderChromeButton(RetainIcons.Back, "返回", onBack)
+                    ReaderChromeButton(RetainIcons.Back, "返回") {
+                        if (ink.enabled) ink.enabled = false else onBack()
+                    }
                     Text(
                         book?.title ?: "阅读", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
@@ -294,9 +300,14 @@ private fun ReaderContent(
                         panel = ReaderPanel.SIDEBAR
                     }
                     ReaderChromeButton(RetainIcons.BookmarkPlus, "收藏本页") { favoritePage = currentPage }
+                    ReaderChromeButton(
+                        if (ink.enabled) RetainIcons.Check else RetainIcons.Edit,
+                        if (ink.enabled) "完成书写" else "手写批注",
+                    ) { ink.enabled = !ink.enabled }
                     ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = ReaderPanel.AI }
                 }
                 if (compact) Box(Modifier.align(Alignment.CenterHorizontally)) { modeButtons() }
+                if (ink.enabled) InkToolbar(ink, listState)
             }
             if (mode == ReaderMode.SIDE_BY_SIDE) {
                 Row {
@@ -308,6 +319,7 @@ private fun ReaderContent(
                 source.takeIf { mode != ReaderMode.TRANSLATED },
                 translated.takeIf { mode != ReaderMode.SOURCE },
                 listState,
+                ink,
                 Modifier.fillMaxSize(),
             )
         }

@@ -202,6 +202,20 @@ object Schema {
         )
         """.trimIndent(),
         "CREATE INDEX IF NOT EXISTS idx_item_annotations_file ON item_annotations(file_id, page)",
+        // 手写只在本机保存，不注册同步触发器。译文按任务区分，原文的 job_id 为空串。
+        """
+        CREATE TABLE IF NOT EXISTS local_ink_strokes (
+            document_id TEXT NOT NULL REFERENCES library_items(item_id) ON DELETE CASCADE,
+            pane TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            page INTEGER NOT NULL,
+            seq INTEGER NOT NULL,
+            color INTEGER NOT NULL,
+            width REAL NOT NULL,
+            points BLOB NOT NULL,
+            PRIMARY KEY(document_id, pane, job_id, page, seq)
+        )
+        """.trimIndent(),
         """
         CREATE TABLE IF NOT EXISTS item_note_versions (
             seq INTEGER PRIMARY KEY,

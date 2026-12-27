@@ -42,6 +42,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.retainpdf.android.data.BookPane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -119,6 +120,7 @@ internal fun PdfPages(
     source: PdfDocumentHolder?,
     translated: PdfDocumentHolder?,
     state: LazyListState,
+    ink: ReaderInk,
     modifier: Modifier = Modifier,
 ) {
     val total = maxOf(source?.pageCount ?: 0, translated?.pageCount ?: 0)
@@ -144,10 +146,10 @@ internal fun PdfPages(
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
                     if (source != null) {
-                        PdfPage(source, "原文", page, width, Modifier.weight(1f))
+                        PdfPage(source, BookPane.SOURCE, page, width, ink, Modifier.weight(1f))
                     }
                     if (translated != null) {
-                        PdfPage(translated, "译文", page, width, Modifier.weight(1f))
+                        PdfPage(translated, BookPane.TRANSLATED, page, width, ink, Modifier.weight(1f))
                     }
                 }
             }
@@ -156,8 +158,9 @@ internal fun PdfPages(
 }
 
 @Composable
-private fun PdfPage(holder: PdfDocumentHolder, label: String, page: Int, width: Int, modifier: Modifier) {
+private fun PdfPage(holder: PdfDocumentHolder, pane: BookPane, page: Int, width: Int, ink: ReaderInk, modifier: Modifier) {
     val skin = LocalRetainColors.current
+    val label = pane.label
     if (page >= holder.pageCount) {
         Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
             Text("${label}共 ${holder.pageCount} 页", color = skin.muted)
@@ -184,18 +187,21 @@ private fun PdfPage(holder: PdfDocumentHolder, label: String, page: Int, width: 
         when {
             failed -> Text("${label}第 ${page + 1} 页渲染失败", color = skin.danger)
             image == null -> CircularProgressIndicator(color = skin.accent)
-            else -> ZoomablePage(image, "${label}第 ${page + 1} 页")
+            else -> {
+                val sheet = remember(ink, pane, page) { ink.sheet(pane, page) }
+                ZoomablePage(image, "${label}第 ${page + 1} 页", ink, sheet)
+            }
         }
     }
 }
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun ZoomablePage(image: Bitmap, description: String) {
+private fun ZoomablePage(image: Bitmap, description: String, ink: ReaderInk, sheet: ReaderInk.InkSheet) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    val transform = rememberTransformableState { zoom, pan, _ ->
+    fun transformPage(zoom: Float, pan: Offset) {
         scale = (scale * zoom).coerceIn(1f, 5f)
         val limitX = size.width * (scale - 1f) / 2
         val limitY = size.height * (scale - 1f) / 2
@@ -204,9 +210,9 @@ private fun ZoomablePage(image: Bitmap, description: String) {
             (offset.y + pan.y).coerceIn(-limitY, limitY),
         )
     }
-    Image(
-        bitmap = image.asImageBitmap(),
-        contentDescription = description,
+    val transform = rememberTransformableState { zoom, pan, _ -> transformPage(zoom, pan) }
+    // 笔迹和 PDF 共用图层，Compose 会将触点逆变换到同一页内坐标系。
+    Box(
         modifier = Modifier.fillMaxSize()
             .onSizeChanged { size = it }
             .pointerInput(Unit) {
@@ -222,5 +228,8 @@ private fun ZoomablePage(image: Bitmap, description: String) {
                 translationX = offset.x
                 translationY = offset.y
             },
-    )
+    ) {
+        Image(image.asImageBitmap(), description, Modifier.fillMaxSize())
+        InkOverlay(ink, sheet, scale, ::transformPage)
+    }
 }

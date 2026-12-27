@@ -1,0 +1,14 @@
+allprojects {
+    plugins.withId('com.android.application') {
+        // Keep the smoke APK separate from normal debug build outputs.
+        layout.buildDirectory.set(project.file('build/inkqa'))
+        android {
+            buildTypes.debug.applicationIdSuffix = '.inkqa'
+            sourceSets.androidTest.java.srcDir(rootProject.file('tools/smoke/ink'))
+        }
+        dependencies {
+            androidTestImplementation 'androidx.test:runner:1.6.2'
+            androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+        }
+    }
+}
