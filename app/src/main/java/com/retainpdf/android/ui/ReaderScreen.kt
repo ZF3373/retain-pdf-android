@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -255,11 +254,14 @@ private fun PaneLabel(text: String) {
 private fun FavoriteDialog(pageIdx: Int, onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
     var quote by remember { mutableStateOf("") }
     var translatedQuote by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("收藏第 ${pageIdx + 1} 页的选段") },
-        text = {
-            Column {
+    RetainDialog(
+        onDismiss = onDismiss,
+        title = "收藏第 ${pageIdx + 1} 页的选段",
+        confirmLabel = "收藏",
+        onConfirm = { onConfirm(quote, translatedQuote) },
+        confirmEnabled = quote.isNotBlank(),
+    ) {
+        Column {
                 OutlinedTextField(
                     value = quote, onValueChange = { quote = it },
                     label = { Text("原文摘录") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
@@ -269,13 +271,8 @@ private fun FavoriteDialog(pageIdx: Int, onDismiss: () -> Unit, onConfirm: (Stri
                     value = translatedQuote, onValueChange = { translatedQuote = it },
                     label = { Text("备注 / 译文摘录(可选)") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
                 )
-            }
-        },
-        confirmButton = {
-            Button(onClick = { onConfirm(quote, translatedQuote) }, enabled = quote.isNotBlank()) { Text("收藏") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
 }
 
 private fun countPages(file: File): Int = try {

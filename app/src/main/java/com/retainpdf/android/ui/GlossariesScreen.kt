@@ -14,9 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FloatingActionButton
@@ -103,11 +100,14 @@ private fun GlossaryEditor(
     var targetLang by remember { mutableStateOf(initial?.targetLang ?: "zh") }
     var enabled by remember { mutableStateOf(initial?.enabled ?: true) }
     var entries by remember { mutableStateOf(initial?.entries ?: listOf(GlossaryEntry("", "", ""))) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "新建术语表" else "编辑术语表") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+    RetainDialog(
+        onDismiss = onDismiss,
+        title = if (initial == null) "新建术语表" else "编辑术语表",
+        confirmLabel = "保存",
+        onConfirm = { onSave(name.trim(), sourceLang.trim(), targetLang.trim(), enabled, entries.filter { it.source.isNotBlank() }) },
+        confirmEnabled = name.isNotBlank(),
+    ) {
+        Column {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -143,14 +143,6 @@ private fun GlossaryEditor(
                     Icon(RetainIcons.Plus, null)
                     Text("加一条")
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(name.trim(), sourceLang.trim(), targetLang.trim(), enabled, entries.filter { it.source.isNotBlank() }) },
-                enabled = name.isNotBlank(),
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
 }

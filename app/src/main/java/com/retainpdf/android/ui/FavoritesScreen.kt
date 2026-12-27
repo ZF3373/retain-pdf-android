@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
@@ -73,19 +72,16 @@ fun FavoritesScreen(vm: AppViewModel, onOpenBook: (String) -> Unit) {
     }
     noteTarget?.let { target ->
         var note by remember { mutableStateOf(target.note) }
-        AlertDialog(
-            onDismissRequest = { noteTarget = null },
-            title = { Text("收藏备注") },
-            text = {
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("备注") }, minLines = 2)
+        RetainDialog(
+            onDismiss = { noteTarget = null },
+            title = "收藏备注",
+            confirmLabel = "保存",
+            onConfirm = {
+                vm.updateFavoriteNote(target.favoriteId, note)
+                noteTarget = null
             },
-            confirmButton = {
-                Button(onClick = {
-                    vm.updateFavoriteNote(target.favoriteId, note)
-                    noteTarget = null
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { noteTarget = null }) { Text("取消") } },
-        )
+        ) {
+            OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("备注") }, minLines = 2)
+        }
     }
 }

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -93,58 +92,53 @@ fun CollectionsScreen(vm: AppViewModel, onOpenCollection: (String) -> Unit) {
 @Composable
 fun NameDialog(title: String, initial: String = "", onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var name by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true)
-        },
-        confirmButton = {
-            Button(onClick = { onConfirm(name.trim()) }, enabled = name.isNotBlank()) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+    RetainDialog(
+        onDismiss = onDismiss,
+        title = title,
+        confirmLabel = "确定",
+        onConfirm = { onConfirm(name.trim()) },
+        confirmEnabled = name.isNotBlank(),
+    ) {
+        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true)
+    }
 }
 
 @Composable
 fun MembershipDialog(vm: AppViewModel, book: BookRow, onDismiss: () -> Unit) {
     val collections by vm.collections.collectAsState()
     var selected by remember { mutableStateOf(book.collectionIds.toSet()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("《${book.title}》的合集") },
-        text = {
-            if (collections.isEmpty()) {
-                Text("还没有合集,先到「合集」页新建。")
-            } else {
-                Column {
-                    collections.forEach { collection ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                selected = if (collection.collectionId in selected) selected - collection.collectionId else selected + collection.collectionId
-                            }.padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = collection.collectionId in selected,
-                                onCheckedChange = { checked ->
-                                    selected = if (checked) selected + collection.collectionId else selected - collection.collectionId
-                                },
-                            )
-                            Text(collection.name)
-                        }
+    RetainDialog(
+        onDismiss = onDismiss,
+        title = "《${book.title}》的合集",
+        confirmLabel = "保存",
+        onConfirm = {
+            val original = book.collectionIds.toSet()
+            (selected - original).forEach { vm.setMembership(it, book.documentId, true) }
+            (original - selected).forEach { vm.setMembership(it, book.documentId, false) }
+            onDismiss()
+        },
+    ) {
+        if (collections.isEmpty()) {
+            Text("还没有合集,先到「合集」页新建。")
+        } else {
+            Column {
+                collections.forEach { collection ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            selected = if (collection.collectionId in selected) selected - collection.collectionId else selected + collection.collectionId
+                        }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = collection.collectionId in selected,
+                            onCheckedChange = { checked ->
+                                selected = if (checked) selected + collection.collectionId else selected - collection.collectionId
+                            },
+                        )
+                        Text(collection.name)
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = {
-                val original = book.collectionIds.toSet()
-                (selected - original).forEach { vm.setMembership(it, book.documentId, true) }
-                (original - selected).forEach { vm.setMembership(it, book.documentId, false) }
-                onDismiss()
-            }) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+        }
+    }
 }

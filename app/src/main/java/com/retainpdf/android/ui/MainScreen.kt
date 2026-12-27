@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -248,18 +247,17 @@ fun MainScreen(vm: AppViewModel) {
         }
     }
     deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("删除《${target.title}》?") },
-            text = { Text("原文、译文、收藏都会删除,并通过同步在其它设备上删除。此操作不可撤销。") },
-            confirmButton = {
-                Button(onClick = {
-                    vm.deleteBook(target.documentId)
-                    deleteTarget = null
-                }) { Text("删除") }
+        RetainDialog(
+            onDismiss = { deleteTarget = null },
+            title = "删除《${target.title}》?",
+            confirmLabel = "删除",
+            onConfirm = {
+                vm.deleteBook(target.documentId)
+                deleteTarget = null
             },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
-        )
+        ) {
+            Text("原文、译文、收藏都会删除,并通过同步在其它设备上删除。此操作不可撤销。")
+        }
     }
     membershipTarget?.let { target ->
         MembershipDialog(vm, target, onDismiss = { membershipTarget = null })
