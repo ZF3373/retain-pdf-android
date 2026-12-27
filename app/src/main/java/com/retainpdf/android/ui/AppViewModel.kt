@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.retainpdf.android.data.AppDatabase
 import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AiSettings
+import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.CollectionRow
 import com.retainpdf.android.data.ConversationRow
@@ -48,6 +49,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val chatBusy: StateFlow<Boolean> = _chatBusy
     private val _aiTesting = MutableStateFlow(false)
     val aiTesting: StateFlow<Boolean> = _aiTesting
+    private val _aiFetchingModels = MutableStateFlow(false)
+    val aiFetchingModels: StateFlow<Boolean> = _aiFetchingModels
+    private val _aiModelList = MutableStateFlow<AiModelList?>(null)
+    val aiModelList: StateFlow<AiModelList?> = _aiModelList
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast
     private val _importing = MutableStateFlow(false)
@@ -249,6 +254,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _aiTesting.value = false
             }
         }
+    }
+
+    /** 一键拉取模型:不动已存设置,用表单当前值 + 新填或已存的 Key。 */
+    fun fetchAiModels(provider: String, baseUrl: String, protocol: String, apiKey: String?) {
+        if (_aiFetchingModels.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _aiFetchingModels.value = true
+            try {
+                val result = ai.listModels(provider, baseUrl, protocol, apiKey)
+                _aiModelList.value = result
+                if (!result.ok) _toast.value = result.summary
+            } catch (e: Exception) {
+                _toast.value = "拉取模型失败: ${e.message}"
+            } finally {
+                _aiFetchingModels.value = false
+            }
+        }
+    }
+
+    fun dismissAiModels() {
+        _aiModelList.value = null
     }
 
     fun loadChat(conversationId: String) {

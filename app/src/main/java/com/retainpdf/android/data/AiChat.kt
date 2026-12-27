@@ -2,6 +2,8 @@ package com.retainpdf.android.data
 
 import com.retainpdf.android.core.ai.AiAnswer
 import com.retainpdf.android.core.ai.AiClient
+import com.retainpdf.android.core.ai.AiModelList
+import com.retainpdf.android.core.ai.AiModels
 import com.retainpdf.android.core.ai.AiProviders
 import com.retainpdf.android.core.ai.AiTurn
 import org.json.JSONObject
@@ -60,6 +62,14 @@ class AiChat(private val db: AppDatabase) {
     }
 
     fun probe(): Long = client().probe()
+
+    /** 从服务商拉取模型列表:用当前表单里的地址/协议 + 新填或已存的 Key。 */
+    fun listModels(provider: String, baseUrl: String, protocol: String, apiKey: String?): AiModelList =
+        AiModels.fetch(
+            baseUrl.trim().ifBlank { AiProviders.byId(provider).baseUrl },
+            apiKey?.trim()?.ifBlank { null } ?: db.syncDb.stateGet("ai_key") ?: "",
+            protocol,
+        )
 
     /** 取或建这本书(或全局)开着的主对话,编号规则与电脑版一致。 */
     fun ensureMainConversation(documentId: String?, title: String): String {

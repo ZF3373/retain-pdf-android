@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -24,10 +25,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.core.ai.AiProviders
 
 /**
@@ -40,6 +43,8 @@ fun AiSettingsSection(vm: AppViewModel) {
     val skin = LocalRetainColors.current
     val saved by vm.aiSettings.collectAsState()
     val testing by vm.aiTesting.collectAsState()
+    val fetching by vm.aiFetchingModels.collectAsState()
+    val fetched by vm.aiModelList.collectAsState()
     var provider by remember(saved.provider) { mutableStateOf(saved.provider) }
     var baseUrl by remember(saved.provider) { mutableStateOf(saved.baseUrl) }
     var model by remember(saved.provider) { mutableStateOf(saved.model) }
@@ -128,11 +133,97 @@ fun AiSettingsSection(vm: AppViewModel) {
                 onClick = { vm.testAiConnection(provider, baseUrl, model.ifBlank { definition.defaultModel }, protocol, apiKey.ifBlank { null }) },
                 enabled = !testing && (apiKey.isNotBlank() || saved.hasKey),
             ) { Text(if (testing) "检测中…" else "检测接口") }
+            OutlinedButton(
+                onClick = { vm.fetchAiModels(provider, baseUrl, protocol, apiKey.ifBlank { null }) },
+                enabled = !fetching && (apiKey.isNotBlank() || saved.hasKey),
+            ) { Text(if (fetching) "拉取中…" else "拉取模型") }
         }
         Spacer(Modifier.height(4.dp))
         Text(
             if (saved.ready) "已配置好,到「AI 问答」页开始提问。" else "填好 API Key 与模型后保存,即可在「AI 问答」页提问。",
             fontSize = 11.sp, color = if (saved.ready) skin.ok else skin.muted,
         )
+    }
+    val result = fetched
+    if (result != null && result.ok) {
+        ModelPickerDialog(
+            result = result,
+            currentModel = model,
+            onDismiss = { vm.dismissAiModels() },
+            onPick = { picked ->
+                model = picked
+                vm.dismissAiModels()
+            },
+        )
+    }
+}
+
+/** 从服务商拉到的模型里挑一个:默认只列对话模型,可搜索、可显示全部。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelPickerDialog(
+    result: AiModelList,
+    currentModel: String,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val skin = LocalRetainColors.current
+    var query by remember { mutableStateOf("") }
+    var showAll by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf(currentModel.takeIf { id -> result.models.any { it.id == id } } ?: "") }
+    val needle = query.trim().lowercase()
+    val visible = result.models.filter { model ->
+        (showAll || model.kind == "chat") &&
+            (needle.isEmpty() || model.id.lowercase().contains(needle) ||
+                (model.displayName ?: "").lowercase().contains(needle))
+    }
+    RetainDialog(
+        onDismiss = onDismiss,
+        title = "选择模型",
+        confirmLabel = "使用该模型",
+        confirmEnabled = picked.isNotBlank(),
+        onConfirm = { onPick(picked) },
+    ) {
+        Text(result.summary, fontSize = 12.sp, color = skin.ok)
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("搜索模型") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth().clickable { showAll = !showAll },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = showAll, onCheckedChange = { showAll = it })
+            Text("显示全部(含向量、语音、画图等非对话模型)", fontSize = 12.sp, color = skin.muted)
+        }
+        Spacer(Modifier.height(4.dp))
+        if (visible.isEmpty()) {
+            Text("没有匹配的模型,换个关键词或勾选「显示全部」。", fontSize = 12.sp, color = skin.muted)
+        }
+        visible.forEach { model ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { picked = model.id }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.RadioButton(selected = picked == model.id, onClick = { picked = model.id })
+                Spacer(Modifier.width(4.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(model.id, fontSize = 13.sp, color = skin.ink)
+                    val caption = listOfNotNull(
+                        model.displayName,
+                        if (model.kind == "other") "非对话模型" else null,
+                    ).joinToString(" · ")
+                    if (caption.isNotBlank()) Text(caption, fontSize = 11.sp, color = skin.muted)
+                }
+            }
+        }
     }
 }

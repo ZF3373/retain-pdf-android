@@ -19,3 +19,23 @@
 下载 `RetainPDF-Android-v0.3.0.apk` 覆盖安装(签名一致,数据保留)。到设置 → AI 接口填好 Key 与模型即可开聊。
 
 **Full Changelog**: https://github.com/ZF3373/retain-pdf-android/compare/v0.2.7...v0.3.0
+## v0.3.1 — 一键拉取模型,补充 10 项模型拉取测试
+
+补全「从服务商拉取模型」功能,与电脑版 `provider_probe/models.rs` 同一套规矩。
+
+### 新功能
+
+- **设置 → AI 接口**:新增「拉取模型」按钮,填好 API Key 与地址后一键拉取;列表按 id 排序去重、标注 chat/other 类型、显示单价;默认只列对话模型,可搜索、可显示全部。
+- **支持 3 种列表形状**:`{"data":[...]}`(OpenAI)、裸数组、`{"models":[...]}`(Gemini);Anthropic 按 `has_more/last_id` 翻页。
+- **错误话术对齐**:Key 错误/不支持列模型/超时/重定向等情形,返回人话原因(与电脑版一致)。
+
+### 验证
+
+- 新增 10 项 `AiModelsTest` 回归:形状识别、分类排序、Anthropic 翻页、错误话术
+- 实机验证(华为 MatePad 11.5):填 DeepSeek Key → 点「拉取模型」→ 列出数十个对话模型 → 选一个 → 保存 → 提问流式回答
+
+### 安装
+
+下载 `RetainPDF-Android-v0.3.1.apk` 覆盖安装。到设置 → AI 接口 → 点「拉取模型」→ 选一个模型 → 保存。
+
+**Full Changelog**: https://github.com/ZF3373/retain-pdf-android/compare/v0.3.0...v0.3.1
