@@ -152,10 +152,17 @@ class AiChat(private val db: AppDatabase) {
      * 问一轮:先落用户消息(立即同步可见),流式回答边收边回调,定稿后落 assistant 消息。
      * 失败时落 failed 消息(不同步定稿前的半成品,与电脑版一致)。
      */
-    fun ask(conversationId: String, bookTitle: String?, question: String, onDelta: (String) -> Unit): String {
+    fun ask(
+        conversationId: String,
+        bookTitle: String?,
+        question: String,
+        onQuestionSaved: () -> Unit,
+        onDelta: (String) -> Unit,
+    ): String {
         db.use { sql ->
             sql.transaction { insertMessage(sql, conversationId, "user", question, "complete") }
         }
+        onQuestionSaved()
         val turns = history(conversationId)
         return try {
             val answer: AiAnswer = client().ask(systemPrompt(bookTitle), turns, onDelta)

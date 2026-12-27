@@ -61,13 +61,14 @@ fun GlossariesScreen(vm: AppViewModel) {
                             Column(Modifier.weight(1f)) {
                                 Text(glossary.name, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "${glossary.entries.size} 条 · ${glossary.sourceLang.ifBlank { "?" }} → ${glossary.targetLang.ifBlank { "?" }}" +
+                                    if (!glossary.editable) "词条格式暂不支持，请在电脑版编辑" else
+                                        "${glossary.entries.size} 条 · ${glossary.sourceLang.ifBlank { "?" }} → ${glossary.targetLang.ifBlank { "?" }}" +
                                         if (glossary.enabled) "" else " · 已停用",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = skin.muted,
                                 )
                             }
-                            IconButton(onClick = { editTarget = glossary }) { Icon(RetainIcons.Edit, "编辑", Modifier.size(18.dp), tint = skin.muted) }
+                            IconButton(enabled = glossary.editable, onClick = { editTarget = glossary }) { Icon(RetainIcons.Edit, "编辑", Modifier.size(18.dp), tint = skin.muted) }
                             IconButton(onClick = { vm.deleteGlossary(glossary.glossaryId) }) { Icon(RetainIcons.Trash, "删除", Modifier.size(18.dp), tint = skin.muted) }
                         }
                     }

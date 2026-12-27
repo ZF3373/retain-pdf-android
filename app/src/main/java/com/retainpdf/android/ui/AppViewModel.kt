@@ -8,6 +8,7 @@ import com.retainpdf.android.data.AppDatabase
 import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AiSettings
 import com.retainpdf.android.core.ai.AiModelList
+import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.CollectionRow
 import com.retainpdf.android.data.ConversationRow
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+internal data class StreamingReply(val conversationId: String, val text: String = "", val questionSaved: Boolean = false)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val db = AppDatabase.get(app)
@@ -42,12 +45,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val conversations: StateFlow<List<ConversationRow>> = _conversations
     private val _aiSettings = MutableStateFlow(ai.settings())
     val aiSettings: StateFlow<AiSettings> = _aiSettings
-    private val _chatMessages = MutableStateFlow<List<MessageRow>>(emptyList())
-    val chatMessages: StateFlow<List<MessageRow>> = _chatMessages
-    private val _chatStreaming = MutableStateFlow<String?>(null)
-    val chatStreaming: StateFlow<String?> = _chatStreaming
-    private val _chatBusy = MutableStateFlow(false)
-    val chatBusy: StateFlow<Boolean> = _chatBusy
+    private val _reply = MutableStateFlow<StreamingReply?>(null)
+    internal val reply: StateFlow<StreamingReply?> = _reply
     private val _aiTesting = MutableStateFlow(false)
     val aiTesting: StateFlow<Boolean> = _aiTesting
     private val _toast = MutableStateFlow<String?>(null)
@@ -107,25 +106,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun importPdf(uri: Uri, filename: String) {
         viewModelScope.launch(Dispatchers.IO) {
             _importing.value = true
+            var pending: File? = null
             try {
                 val context = getApplication<Application>()
-                val temp = File(context.cacheDir, "import-${System.currentTimeMillis()}.pdf")
+                val temp = File.createTempFile("import-", ".pdf", context.cacheDir)
+                pending = temp
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     temp.outputStream().use { input.copyTo(it) }
                 } ?: throw IllegalStateException("无法读取所选文件")
-                val pageCount = try {
-                    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context)
-                    com.tom_roush.pdfbox.pdmodel.PDDocument.load(temp).use { it.numberOfPages }
-                } catch (e: Exception) {
-                    0
-                }
+                val pageCount = PdfDocumentHolder(temp).use { it.pageCount }
                 val documentId = library.importPdf(temp, filename, pageCount)
-                temp.delete()
                 reload()
                 _toast.value = "已导入《${library.book(documentId)?.title ?: filename}》,开启同步后其它设备可见"
             } catch (e: Exception) {
                 _toast.value = "导入失败: ${e.message}"
             } finally {
+                pending?.delete()
                 _importing.value = false
             }
         }
@@ -186,11 +182,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addFavorite(documentId: String, pageIdx: Int, quote: String, note: String) {
+    fun addFavorite(documentId: String, pageIdx: Int, pane: BookPane, quote: String, note: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            library.addFavorite(documentId, pageIdx, quote, note)
-            reload()
-            _toast.value = "已收藏第 ${pageIdx + 1} 页的选段"
+            try {
+                library.addFavorite(documentId, pageIdx, pane, quote, note)
+                reload()
+                _toast.value = "已收藏${pane.label}第 ${pageIdx + 1} 页的选段"
+            } catch (e: Exception) {
+                _toast.value = "收藏失败，${e.message}"
+            }
         }
     }
 
@@ -223,7 +223,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun messages(conversationId: String): List<MessageRow> = library.messages(conversationId)
+    suspend fun messages(conversationId: String): List<MessageRow> =
+        withContext(Dispatchers.IO) { library.messages(conversationId) }
 
     fun refreshAiSettings() {
         _aiSettings.value = ai.settings()
@@ -267,43 +268,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-    fun loadChat(conversationId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _chatMessages.value = library.messages(conversationId)
-        }
-    }
-
     /** 开新对话:全局或按书;返回对话编号。 */
     fun newConversation(documentId: String?, title: String, onOpen: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val id = ai.ensureMainConversation(documentId, title)
             _conversations.value = library.conversations()
-            onOpen(id)
+            withContext(Dispatchers.Main) { onOpen(id) }
         }
     }
 
-    fun askAi(conversationId: String, bookTitle: String?, question: String) {
-        if (_chatBusy.value) return
+    fun askAi(conversationId: String, bookTitle: String?, question: String): Boolean {
+        // 先占用发送状态，避免快速连点时启动两个请求。流式文本只属于发起请求的对话。
+        val request = StreamingReply(conversationId)
+        if (!_reply.compareAndSet(null, request)) return false
         viewModelScope.launch(Dispatchers.IO) {
-            _chatBusy.value = true
-            _chatStreaming.value = ""
             try {
-                _chatMessages.value = library.messages(conversationId)
-                ai.ask(conversationId, bookTitle, question) { delta ->
-                    _chatStreaming.value = (_chatStreaming.value ?: "") + delta
+                val saved = request.copy(questionSaved = true)
+                val text = StringBuilder()
+                ai.ask(conversationId, bookTitle, question, onQuestionSaved = { _reply.value = saved }) { delta ->
+                    _reply.value = saved.copy(text = text.append(delta).toString())
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _toast.value = "AI 回答失败: ${e.message}"
             } finally {
-                _chatStreaming.value = null
-                _chatBusy.value = false
-                _chatMessages.value = library.messages(conversationId)
+                _reply.value = null
                 _conversations.value = library.conversations()
             }
         }
+        return true
     }
 
     fun deleteConversation(conversationId: String) {
+        if (_reply.value?.conversationId == conversationId) {
+            toast("请等当前回答完成后再删除对话")
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             ai.deleteConversation(conversationId)
             _conversations.value = library.conversations()
@@ -322,10 +323,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _toast.value = sync.status.value.lastError ?: "同步未执行"
             }
         }
-    }
-
-    suspend fun sourcePdf(documentId: String): File? = withContext(Dispatchers.IO) {
-        library.book(documentId)?.let { library.sourcePdf(it) }
     }
 
     suspend fun translatedPdf(documentId: String): Pair<String, File>? = withContext(Dispatchers.IO) {

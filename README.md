@@ -63,12 +63,13 @@ gradle -p retain-pdf-android :app:assembleRelease
 gradle -p retain-pdf-android :app:testDebugUnitTest
 ```
 
-33 项测试:
+67 项测试:
 
-- `SyncKotlinTest`(18):纯 Kotlin 双设备互通(合并、删除、整理、等待区、笔记冲突副本、对话/消息等)
+- `SyncKotlinTest`(21):纯 Kotlin 双设备互通(合并、删除、整理、等待区、笔记冲突副本、对话/消息等)
 - `InteropTest`(11):Kotlin ↔ **Rust 原版 SyncEngine** 经同一文件夹双向互通(整书到达、路径改写、缓存排除、字段合并、删除复活、压缩互读、术语表、笔记/高亮/对话/记忆)
-- `WebDavInteropTest`(2):Kotlin ↔ Rust 经真实 HTTP WebDAV 互通、错误密码报错
-- `LegacyUpgradeTest`(2):v0.1.0 老库原地迁移(幂等)、升级后与最新 Rust 引擎互通
+- `WebDavInteropTest`(2)、`WebDavNoHiddenTest`(3):Kotlin ↔ Rust 经真实 HTTP WebDAV 互通、错误密码报错、隐藏文件兼容
+- `LegacyUpgradeTest`(4):v0.1.0 老库原地迁移(幂等)、升级后与最新 Rust 引擎互通
+- `ReaderTest`(5)、`GlossaryEntryTest`(3)、`AiClientTest`(6)、`AiModelsTest`(10)、`SerializedSqlTest`(2):阅读器边界、术语字段保留、AI 协议与模型列表、串行事务回归
 
 Rust 对照工具在 `tools/interop-check`(path 依赖原版源码仓库,构建方法见其 README;未构建时互通测试自动跳过,11 项纯 Kotlin 测试不受影响)。
 `tools/smoke/` 是模拟器端到端冒烟脚本(造电脑版数据 → 本机 WebDAV → 平板同步 → 阅读器截图)。
@@ -86,6 +87,6 @@ app/src/main/java/com/retainpdf/android/
 
 ## 限制
 
-- 翻译、OCR、AI 问答在电脑版进行;平板阅读、整理、同步(AI 对话记录只读)
+- 翻译和 OCR 在电脑版进行;平板负责阅读、整理、同步,并可直接发起新的 AI 问答
 - SAF 文件夹方式依赖网盘客户端把文件真正落到本地;纯「网盘 App 内目录」若未暴露给系统文件选择器则不可选,请用 WebDAV 方式
 - WebDAV 密码明文存于应用私有数据库(与电脑版一致),依赖 Android 沙箱保护

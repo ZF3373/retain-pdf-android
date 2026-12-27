@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.retainpdf.android.data.FavoriteRow
 
 @Composable
-fun FavoritesScreen(vm: AppViewModel, onOpenBook: (String) -> Unit) {
+fun FavoritesScreen(vm: AppViewModel, onOpenBook: (FavoriteRow) -> Unit) {
     val favorites by vm.favorites.collectAsState()
     var noteTarget by remember { mutableStateOf<FavoriteRow?>(null) }
     val skin = LocalRetainColors.current
@@ -42,7 +42,7 @@ fun FavoritesScreen(vm: AppViewModel, onOpenBook: (String) -> Unit) {
             EmptyState(RetainIcons.Bookmark, "还没有收藏", "阅读时点书签按钮收藏选段;电脑版的收藏也会同步过来")
         }
     } else {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 100.dp)) {
             items(favorites, key = { it.favoriteId }) { favorite ->
                 Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper)) {
                     Column(Modifier.padding(16.dp)) {
@@ -52,7 +52,7 @@ fun FavoritesScreen(vm: AppViewModel, onOpenBook: (String) -> Unit) {
                                 style = MaterialTheme.typography.titleSmall,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text("第 ${favorite.pageIdx + 1} 页", style = MaterialTheme.typography.labelMedium, color = skin.accent)
+                            Text("${favorite.pane.label}第 ${favorite.pageIdx + 1} 页", style = MaterialTheme.typography.labelMedium, color = skin.accent)
                             IconButton(onClick = { noteTarget = favorite }) { Icon(RetainIcons.Edit, "备注", Modifier.size(18.dp), tint = skin.muted) }
                             IconButton(onClick = { vm.deleteFavorite(favorite.favoriteId) }) { Icon(RetainIcons.Trash, "删除", Modifier.size(18.dp), tint = skin.muted) }
                         }
@@ -62,8 +62,8 @@ fun FavoritesScreen(vm: AppViewModel, onOpenBook: (String) -> Unit) {
                             Text("备注: ${favorite.note}", style = MaterialTheme.typography.bodySmall, color = skin.muted)
                         }
                         Spacer(Modifier.height(4.dp))
-                        TextButton(onClick = { onOpenBook(favorite.documentId) }, contentPadding = PaddingValues(0.dp)) {
-                            Text("打开这本书")
+                        TextButton(onClick = { onOpenBook(favorite) }, contentPadding = PaddingValues(0.dp)) {
+                            Text("跳转到收藏页")
                         }
                     }
                 }

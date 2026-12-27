@@ -5,106 +5,149 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-class PdfDocumentHolder(file: File) : AutoCloseable {
-    private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    val renderer = PdfRenderer(descriptor)
-    val pageCount: Int get() = renderer.pageCount
-    private val lock = Any()
+/** 单个渲染器只能同时打开一页。文件的打开、渲染和关闭都在 IO 线程完成。 */
+internal class PdfDocumentHolder(val file: File) : AutoCloseable {
+    private val descriptor: ParcelFileDescriptor
+    private val renderer: PdfRenderer
+    val pageCount: Int
+    val aspectRatio: Float
 
-    fun render(pageIndex: Int, widthPx: Int): Bitmap = synchronized(lock) {
-        renderer.openPage(pageIndex).use { page ->
-            val ratio = page.height.toFloat() / page.width.toFloat()
-            val height = (widthPx * ratio).toInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(widthPx, height, Bitmap.Config.ARGB_8888)
-            bitmap.eraseColor(android.graphics.Color.WHITE)
-            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            bitmap
+    init {
+        descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        renderer = try {
+            PdfRenderer(descriptor)
+        } catch (e: Exception) {
+            descriptor.close()
+            throw e
+        }
+        try {
+            pageCount = renderer.pageCount
+            require(pageCount > 0) { "PDF 没有可读页面" }
+            aspectRatio = renderer.openPage(0).use { it.width.toFloat() / it.height }
+        } catch (e: Exception) {
+            try {
+                renderer.close()
+            } finally {
+                descriptor.close()
+            }
+            throw e
         }
     }
 
-    override fun close() {
-        synchronized(lock) {
+    suspend fun render(pageIndex: Int, widthPx: Int): Bitmap = withContext(Dispatchers.IO) {
+        synchronized(renderer) {
+            ensureActive()
+            renderer.openPage(pageIndex).use { page ->
+                val size = renderSize(page.width, page.height, widthPx)
+                val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(android.graphics.Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
+            }
+        }
+    }
+
+    override fun close() = synchronized(renderer) {
+        try {
             renderer.close()
+        } finally {
+            // PdfRenderer 不拥有调用方传入的 ParcelFileDescriptor。
             descriptor.close()
         }
     }
 }
 
-/** 单个 PDF 的视图:垂直滚动支持。 */
+// 长图页同样受像素总量和单边上限约束，避免按固定宽度分配超大位图。
+internal fun renderSize(width: Int, height: Int, viewportWidth: Int): IntSize {
+    require(width > 0 && height > 0)
+    val scale = minOf(
+        viewportWidth * 1.25 / width,
+        4096.0 / maxOf(width, height),
+        sqrt(4_000_000.0 / (width.toDouble() * height)),
+    )
+    return IntSize((width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1))
+}
+
+/** 按页配对共用滚动容器，较短的一栏留空，任意一边都能连续拖动。 */
 @Composable
-fun PdfPane(
-    file: File?,
+internal fun PdfPages(
+    source: PdfDocumentHolder?,
+    translated: PdfDocumentHolder?,
+    state: LazyListState,
     modifier: Modifier = Modifier,
-    emptyText: String = "没有文件",
-    listState: LazyListState? = null,
 ) {
-    val context = LocalContext.current
-    val scrollState = listState ?: rememberLazyListState()
-    var holder by remember(file) { mutableStateOf<PdfDocumentHolder?>(null) }
-    var error by remember(file) { mutableStateOf<String?>(null) }
-    DisposableEffect(file) {
-        if (file != null) {
-            try {
-                holder = PdfDocumentHolder(file)
-            } catch (e: Exception) {
-                error = e.message ?: "无法打开 PDF"
-            }
-        }
-        onDispose {
-            holder?.close()
-            holder = null
-        }
-    }
+    val total = maxOf(source?.pageCount ?: 0, translated?.pageCount ?: 0)
     val skin = LocalRetainColors.current
-    Box(modifier.background(skin.bg).fillMaxSize()) {
-        val current = holder
-        when {
-            file == null -> Text(emptyText, Modifier.align(Alignment.Center), color = skin.muted)
-            error != null -> Text("打开失败: $error", Modifier.align(Alignment.Center).padding(16.dp), color = skin.danger)
-            current == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = skin.accent)
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    state = scrollState,
-                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+    BoxWithConstraints(modifier.background(skin.bg)) {
+        val viewportHeight = maxHeight
+        val gap = 8.dp
+        val columns = if (source != null && translated != null) 2 else 1
+        val width = ((constraints.maxWidth - with(LocalDensity.current) { gap.roundToPx() } * (columns + 1)) / columns).coerceAtLeast(1)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = state,
+            contentPadding = PaddingValues(gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            items(total) { page ->
+                // 最后一页即使比视窗短，也能滚动到顶并成为当前页。
+                Row(
+                    Modifier.fillMaxWidth().then(
+                        if (page == total - 1) Modifier.heightIn(min = (viewportHeight - gap * 2).coerceAtLeast(0.dp))
+                        else Modifier,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
-                    items(current.renderer.pageCount) { page ->
-                        PdfPage(current, page, Modifier.fillMaxWidth().padding(8.dp))
+                    if (source != null) {
+                        PdfPage(source, "原文", page, width, Modifier.weight(1f))
+                    }
+                    if (translated != null) {
+                        PdfPage(translated, "译文", page, width, Modifier.weight(1f))
                     }
                 }
             }
@@ -113,54 +156,71 @@ fun PdfPane(
 }
 
 @Composable
-private fun PdfPage(holder: PdfDocumentHolder, pageIndex: Int, modifier: Modifier) {
-    var bitmap by remember(holder, pageIndex) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(holder, pageIndex) {
-        bitmap = withContext(Dispatchers.IO) {
-            runCatching { holder.render(pageIndex, 1600) }.getOrNull()
+private fun PdfPage(holder: PdfDocumentHolder, label: String, page: Int, width: Int, modifier: Modifier) {
+    val skin = LocalRetainColors.current
+    if (page >= holder.pageCount) {
+        Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
+            Text("${label}共 ${holder.pageCount} 页", color = skin.muted)
+        }
+        return
+    }
+    var bitmap by remember(holder, page, width) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(holder, page, width) { mutableStateOf(false) }
+    LaunchedEffect(holder, page, width) {
+        try {
+            bitmap = holder.render(page, width)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
         }
     }
-    var scale by remember { mutableStateOf(1f) }
-    var offsetX by remember { mutableStateOf(0f) }
-    var offsetY by remember { mutableStateOf(0f) }
+    val image = bitmap
+    val ratio = if (image == null) holder.aspectRatio else image.width.toFloat() / image.height
     Box(
-        modifier
-            .verticalScroll(rememberScrollState())
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val newScale = (scale * zoom).coerceIn(1f, 5f)
-                    if (newScale > 1f) {
-                        offsetX += pan.x
-                        offsetY += pan.y
-                    } else {
-                        offsetX = 0f
-                        offsetY = 0f
-                    }
-                    scale = newScale
-                }
-            },
+        modifier.aspectRatio(ratio).shadow(3.dp).background(skin.readerPage).clipToBounds(),
         contentAlignment = Alignment.Center,
     ) {
-        val image = bitmap
-        if (image == null) {
-            CircularProgressIndicator(color = LocalRetainColors.current.accent)
-        } else {
-            Image(
-                bitmap = image.asImageBitmap(),
-                contentDescription = "第 ${pageIndex + 1} 页",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(8.dp)
-                    .shadow(4.dp, androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
-                    .background(LocalRetainColors.current.readerPage)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offsetX
-                        translationY = offsetY
-                    },
-            )
+        when {
+            failed -> Text("${label}第 ${page + 1} 页渲染失败", color = skin.danger)
+            image == null -> CircularProgressIndicator(color = skin.accent)
+            else -> ZoomablePage(image, "${label}第 ${page + 1} 页")
         }
     }
+}
+
+@Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun ZoomablePage(image: Bitmap, description: String) {
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 5f)
+        val limitX = size.width * (scale - 1f) / 2
+        val limitY = size.height * (scale - 1f) / 2
+        offset = Offset(
+            (offset.x + pan.x).coerceIn(-limitX, limitX),
+            (offset.y + pan.y).coerceIn(-limitY, limitY),
+        )
+    }
+    Image(
+        bitmap = image.asImageBitmap(),
+        contentDescription = description,
+        modifier = Modifier.fillMaxSize()
+            .onSizeChanged { size = it }
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = {
+                    scale = if (scale > 1f) 1f else 2f
+                    offset = Offset.Zero
+                })
+            }
+            .transformable(state = transform, canPan = { scale > 1f })
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+    )
 }

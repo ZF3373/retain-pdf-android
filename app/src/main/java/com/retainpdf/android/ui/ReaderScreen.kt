@@ -1,7 +1,13 @@
 package com.retainpdf.android.ui
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,6 +49,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -59,206 +67,320 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.ConversationRow
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
-import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.retainpdf.android.data.BookPane
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class ReaderMode(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    TRANSLATED("译文", RetainIcons.Translate),
-    SIDE_BY_SIDE("对照", RetainIcons.Compare),
-    SOURCE("原文", RetainIcons.BookOpen),
-}
+internal data class ReaderRequest(val documentId: String, val page: Int? = null, val pane: BookPane? = null)
 
 private enum class ReaderPanel { SIDEBAR, AI }
 private enum class ReaderSidebarTab(val label: String) { SEARCH("搜索"), BOOKMARKS("书签"), VISITED("去过") }
-private data class PdfSearchHit(val page: Int, val snippet: String)
 
-/**
- * 阅读器 chrome 照搬电脑版 reader-workspace-bar:
- * 顶栏纸面毛玻璃、居中 pill 场景分栏(译文/对照/原文),左返回+书名,右页码+收藏;
- * 页面底色用皮肤 reader-page,双栏中缝细线。
- */
+private data class OpenBook(
+    val book: BookRow?,
+    val source: PdfDocumentHolder?,
+    val translated: PdfDocumentHolder?,
+    val mode: ReaderMode,
+    val position: ReaderPosition,
+    val error: String?,
+)
+
 @Composable
-fun ReaderScreen(vm: AppViewModel, documentId: String, onBack: () -> Unit) {
-    val books by vm.books.collectAsState()
-    val book: BookRow? = books.firstOrNull { it.documentId == documentId } ?: remember { vm.library.book(documentId) }
-    val skin = LocalRetainColors.current
+internal fun ReaderScreen(vm: AppViewModel, request: ReaderRequest, onBack: () -> Unit) {
+    val id = request.documentId
     val context = LocalContext.current.applicationContext
+    val skin = LocalRetainColors.current
+    var opened by remember(request) { mutableStateOf<OpenBook?>(null) }
+    val preferences = remember { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
+    BackHandler(onBack = onBack)
+
+    LaunchedEffect(request) {
+        var source: PdfDocumentHolder? = null
+        var translated: PdfDocumentHolder? = null
+        var error: String? = null
+        fun open(file: File?, label: String): PdfDocumentHolder? = try {
+            file?.let { PdfDocumentHolder(it) }
+        } catch (_: Exception) {
+            error = "${label}无法打开，请检查文件是否完整或有密码保护"
+            null
+        }
+        // 即使在打开大文件期间退出，也必须释放已经创建的渲染器。
+        try {
+            val result = withContext(Dispatchers.IO) {
+                val book = vm.library.book(id)
+                source = open(book?.let { vm.library.sourcePdf(it) }, "原文")
+                translated = open(vm.translatedPdf(id)?.second, "译文")
+                val pages = ReaderPages(source?.pageCount ?: 0, translated?.pageCount ?: 0)
+                val savedMode = preferences.getString("$id.mode", null)
+                val preferred = request.pane?.let { ReaderMode.single(it) }
+                    ?: ReaderMode.entries.find { it.name == savedMode }
+                val mode = pages.available(preferred)
+                val initial = if (request.page != null) ReaderPosition(request.page) else ReaderPosition(
+                    preferences.getInt("$id.page", 0), preferences.getFloat("$id.fraction", 0f),
+                )
+                if (request.pane != null && mode != preferred) error = "收藏所在的${request.pane.label}暂不可用，已打开${mode.label}"
+                OpenBook(book, source, translated, mode, initial.bounded(pages.count(mode)), error)
+            }
+            opened = result
+            if (result.source != null || result.translated != null) {
+                vm.touchOpened(id)
+                result.error?.let(vm::toast)
+            }
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                source?.close()
+                translated?.close()
+            }
+        }
+    }
+
+    val session = opened
+    if (session == null || (session.source == null && session.translated == null)) {
+        Box(Modifier.fillMaxSize().background(skin.bg).padding(16.dp)) {
+            ReaderChromeButton(RetainIcons.Back, "返回", onBack)
+            if (session == null) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = skin.accent)
+            } else {
+                Text(session.error ?: "本机还没有可读的 PDF，请同步后再打开。", Modifier.align(Alignment.Center), color = skin.muted)
+            }
+        }
+        return
+    }
+    key(request) {
+        ReaderContent(vm, id, session, onBack) { mode, position ->
+            preferences.edit().putString("$id.mode", mode.name)
+                .putInt("$id.page", position.page).putFloat("$id.fraction", position.fraction).apply()
+        }
+    }
+}
+
+private fun LazyListState.position(): ReaderPosition? {
+    val item = layoutInfo.visibleItemsInfo.firstOrNull { it.index == firstVisibleItemIndex } ?: return null
+    if (item.size <= 0) return null
+    return ReaderPosition(item.index, firstVisibleItemScrollOffset.toFloat() / item.size).bounded(layoutInfo.totalItemsCount)
+}
+
+@Composable
+private fun ReaderContent(
+    vm: AppViewModel,
+    documentId: String,
+    session: OpenBook,
+    onBack: () -> Unit,
+    save: (ReaderMode, ReaderPosition) -> Unit,
+) {
+    val skin = LocalRetainColors.current
     val scope = rememberCoroutineScope()
-    var source by remember { mutableStateOf<File?>(null) }
-    var translated by remember { mutableStateOf<Pair<String, File>?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var mode by remember { mutableStateOf(ReaderMode.TRANSLATED) }
+    val source = session.source
+    val translated = session.translated
+    val pages = ReaderPages(source?.pageCount ?: 0, translated?.pageCount ?: 0)
+    val book = session.book
+    var mode by remember { mutableStateOf(session.mode) }
+    var position by remember { mutableStateOf(session.position) }
+    val pageCount = pages.count(mode)
     var panel by remember { mutableStateOf<ReaderPanel?>(null) }
     var sidebarTab by remember { mutableStateOf(ReaderSidebarTab.SEARCH) }
     var sidebarQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<PdfSearchHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
-    var currentPage by remember { mutableStateOf(0) }
-    var visitedPages by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var showFavoriteDialog by remember { mutableStateOf(false) }
-    val sourceListState = rememberLazyListState()
-    val translatedListState = rememberLazyListState()
-    var syncing by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var visitedPages by remember { mutableStateOf(listOf(position.page)) }
+    var favoritePage by remember { mutableStateOf<Int?>(null) }
+    var showJump by remember { mutableStateOf(false) }
+    BackHandler(enabled = panel != null) { panel = null }
+    // DisposableEffect 只创建一次，使用最新值避免快速返回时保存到初始页或初始模式。
+    val latestMode by rememberUpdatedState(mode)
+    val latestPosition by rememberUpdatedState(position)
 
-    LaunchedEffect(documentId) {
-        loading = true
-        sourceListState.scrollToItem(0)
-        translatedListState.scrollToItem(0)
-        currentPage = 0
-        visitedPages = emptyList()
-        panel = null
-        source = vm.sourcePdf(documentId)
-        translated = vm.translatedPdf(documentId)
-        if (translated == null && source != null) mode = ReaderMode.SOURCE
-        loading = false
-        vm.touchOpened(documentId)
-        if (book?.readingStatus == "unread") vm.updateReadingStatus(documentId, "reading")
-    }
-
-    val pageCount = maxOf(source?.let { countPages(it) } ?: 0, translated?.second?.let { countPages(it) } ?: 0, 1)
-    val searchFile = when (mode) {
-        ReaderMode.SOURCE -> source
-        ReaderMode.TRANSLATED, ReaderMode.SIDE_BY_SIDE -> translated?.second ?: source
-    }
-
-    LaunchedEffect(panel, sidebarTab, sidebarQuery, searchFile) {
+    LaunchedEffect(panel, sidebarTab, sidebarQuery, mode) {
         val query = sidebarQuery.trim()
-        if (panel != ReaderPanel.SIDEBAR || sidebarTab != ReaderSidebarTab.SEARCH || query.length < 2 || searchFile == null) {
-            searchResults = emptyList()
-            searching = false
-            return@LaunchedEffect
-        }
+        searchResults = emptyList()
+        searchError = null
+        searching = panel == ReaderPanel.SIDEBAR && sidebarTab == ReaderSidebarTab.SEARCH && query.length >= 2
+        if (!searching) return@LaunchedEffect
         delay(250)
-        searching = true
-        searchResults = withContext(Dispatchers.IO) { searchPdf(context, searchFile, query) }
+        val results = mutableListOf<PdfSearchHit>()
+        for (pane in pages.panes(mode, 0)) {
+            val file = if (pane == BookPane.SOURCE) source?.file else translated?.file
+            if (file == null) continue
+            try {
+                results += searchPdf(pane, file, query)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                searchError = "无法提取${pane.label}文字"
+            }
+        }
+        searchResults = results.sortedBy { it.page }
         searching = false
     }
 
-    LaunchedEffect(mode, sourceListState, translatedListState) {
-        snapshotFlow {
-            when (mode) {
-                ReaderMode.SOURCE, ReaderMode.SIDE_BY_SIDE -> sourceListState.firstVisibleItemIndex
-                ReaderMode.TRANSLATED -> translatedListState.firstVisibleItemIndex
-            }
-        }.distinctUntilChanged().collect { page ->
-            currentPage = page.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-            visitedPages = (listOf(currentPage) + visitedPages).distinct().take(20)
-        }
+    DisposableEffect(Unit) {
+        onDispose { save(latestMode, latestPosition) }
     }
-    LaunchedEffect(sourceListState, mode) {
-        snapshotFlow { sourceListState.firstVisibleItemIndex }.distinctUntilChanged().collect { page ->
-            if (!syncing && mode == ReaderMode.SIDE_BY_SIDE && translatedListState.firstVisibleItemIndex != page) {
-                syncing = true
-                translatedListState.scrollToItem(page)
-                syncing = false
-            }
-        }
-    }
-    LaunchedEffect(translatedListState, mode) {
-        snapshotFlow { translatedListState.firstVisibleItemIndex }.distinctUntilChanged().collect { page ->
-            if (!syncing && mode == ReaderMode.SIDE_BY_SIDE && sourceListState.firstVisibleItemIndex != page) {
-                syncing = true
-                sourceListState.scrollToItem(page)
-                syncing = false
-            }
-        }
-    }
-
-    fun jumpToPage(page: Int) {
-        val target = page.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-        scope.launch {
-            when (mode) {
-                ReaderMode.SOURCE -> sourceListState.animateScrollToItem(target)
-                ReaderMode.TRANSLATED -> translatedListState.animateScrollToItem(target)
-                ReaderMode.SIDE_BY_SIDE -> {
-                    syncing = true
-                    sourceListState.animateScrollToItem(target)
-                    translatedListState.animateScrollToItem(target)
-                    syncing = false
-                }
-            }
-        }
-    }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val panelWidth = if (maxWidth < 600.dp) maxWidth * 0.9f else 360.dp
-        Column(Modifier.fillMaxSize().background(skin.bg)) {
-            Box(
-                Modifier.fillMaxWidth().background(skin.paper.copy(alpha = 0.94f))
-                    .border(width = 1.dp, color = skin.line.copy(alpha = 0.6f), shape = androidx.compose.foundation.shape.RoundedCornerShape(0.dp))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ReaderChromeButton(RetainIcons.Back, "返回", onBack)
-                    Text(book?.title ?: "阅读", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(0.28f))
-                }
-                Row(Modifier.align(Alignment.Center).background(skin.selection.copy(alpha = 0.6f), CircleShape).border(1.dp, skin.line.copy(alpha = 0.7f), CircleShape).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    ReaderMode.entries.forEach { entry ->
-                        val selected = mode == entry
-                        val enabled = when (entry) {
-                            ReaderMode.TRANSLATED, ReaderMode.SIDE_BY_SIDE -> translated != null
-                            ReaderMode.SOURCE -> source != null
-                        }
-                        val interaction = remember { MutableInteractionSource() }
-                        val pressed by interaction.collectIsPressedAsState()
-                        Row(
-                            Modifier.scale(if (pressed) 0.97f else 1f).clip(CircleShape).background(if (selected) skin.paper else Color.Transparent, CircleShape).then(if (selected) Modifier.border(1.dp, skin.line, CircleShape) else Modifier).clickable(interaction, indication = null, enabled = enabled) { mode = entry; panel = null }.padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(entry.icon, null, Modifier.size(14.dp), tint = if (!enabled) skin.muted.copy(alpha = 0.35f) else if (selected) skin.ink else skin.muted)
-                            Text(entry.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (!enabled) skin.muted.copy(alpha = 0.35f) else if (selected) skin.ink else skin.muted)
-                        }
-                    }
-                }
-                Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${currentPage + 1} / $pageCount", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = skin.muted)
-                    ReaderChromeButton(RetainIcons.Search, "打开侧栏") { sidebarTab = ReaderSidebarTab.SEARCH; panel = if (panel == ReaderPanel.SIDEBAR) null else ReaderPanel.SIDEBAR }
-                    if (translated != null) ReaderChromeButton(RetainIcons.BookmarkPlus, "收藏本页") { showFavoriteDialog = true }
-                    ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = if (panel == ReaderPanel.AI) null else ReaderPanel.AI }
-                }
+        val compact = maxWidth < 750.dp
+        // 初始页由 LazyListState 构造器设置。没有挂载列表时调用 scrollToItem 会一直等待布局。
+        val listState = remember(mode, maxWidth) { LazyListState(position.page) }
+        LaunchedEffect(listState) {
+            val initial = position
+            if (initial.fraction > 0f) {
+                val height = snapshotFlow {
+                    listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == initial.page }?.size ?: 0
+                }.first { it > 0 }
+                listState.scrollToItem(initial.page, initial.offset(height))
             }
-            if (loading) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = skin.accent) }
-            } else {
-                when (mode) {
-                    ReaderMode.TRANSLATED -> PdfPane(translated?.second, Modifier.fillMaxSize(), emptyText = "这本书还没有译文。在电脑版翻译后同步过来。", listState = translatedListState)
-                    ReaderMode.SOURCE -> PdfPane(source, Modifier.fillMaxSize(), emptyText = "原文文件还没同步到本机", listState = sourceListState)
-                    ReaderMode.SIDE_BY_SIDE -> Row(Modifier.fillMaxSize()) {
-                        Column(Modifier.weight(1f).fillMaxHeight()) {
-                            PaneLabel("原文")
-                            PdfPane(source, Modifier.fillMaxSize(), emptyText = "原文还没同步到本机", listState = sourceListState)
-                        }
-                        Box(Modifier.width(1.dp).fillMaxHeight().background(skin.line))
-                        Column(Modifier.weight(1f).fillMaxHeight()) {
-                            PaneLabel("译文")
-                            PdfPane(translated?.second, Modifier.fillMaxSize(), emptyText = "译文还没同步到本机", listState = translatedListState)
-                        }
-                    }
+            snapshotFlow { if (listState.isScrollInProgress) null else listState.position() }.collect { current ->
+                if (current != null) {
+                    position = current
+                    save(mode, current)
                 }
             }
         }
+        var currentPage by remember(listState) { mutableIntStateOf(position.page) }
+        LaunchedEffect(listState) {
+            snapshotFlow { listState.firstVisibleItemIndex }.collect { page ->
+                currentPage = page.coerceIn(0, pageCount - 1)
+                visitedPages = (listOf(currentPage) + visitedPages).distinct().take(20)
+            }
+        }
+        fun changeMode(next: ReaderMode, target: ReaderPosition) {
+            position = target.bounded(pages.count(next))
+            mode = next
+            panel = null
+        }
+        fun jumpToPage(page: Int, pane: BookPane? = null) {
+            val preferred = pane?.let { ReaderMode.single(it) }
+            val next = if (preferred == null || mode == ReaderMode.SIDE_BY_SIDE) mode else pages.available(preferred)
+            if (pane != null && pane !in pages.panes(next, page)) {
+                vm.toast("本机没有${pane.label}第 ${page + 1} 页")
+                return
+            }
+            panel = null
+            if (next != mode) changeMode(next, ReaderPosition(page))
+            else scope.launch { listState.scrollToItem(page.coerceIn(0, pageCount - 1)) }
+        }
+
+        val modeButtons: @Composable () -> Unit = {
+            ReaderModes(mode, pages) { next ->
+                if (mode != next) changeMode(next, listState.position() ?: position)
+            }
+        }
+        Column(Modifier.fillMaxSize().background(skin.bg)) {
+            Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = 6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ReaderChromeButton(RetainIcons.Back, "返回", onBack)
+                    Text(
+                        book?.title ?: "阅读", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    if (!compact) {
+                        modeButtons()
+                        Spacer(Modifier.weight(0.3f))
+                    }
+                    TextButton(onClick = { showJump = true }) {
+                        Text("${currentPage + 1} / $pageCount", fontSize = 13.sp, color = skin.ink)
+                    }
+                    ReaderChromeButton(RetainIcons.Search, "打开侧栏") {
+                        sidebarTab = ReaderSidebarTab.SEARCH
+                        panel = ReaderPanel.SIDEBAR
+                    }
+                    ReaderChromeButton(RetainIcons.BookmarkPlus, "收藏本页") { favoritePage = currentPage }
+                    ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = ReaderPanel.AI }
+                }
+                if (compact) Box(Modifier.align(Alignment.CenterHorizontally)) { modeButtons() }
+            }
+            if (mode == ReaderMode.SIDE_BY_SIDE) {
+                Row {
+                    Box(Modifier.weight(1f)) { PaneLabel("原文") }
+                    Box(Modifier.weight(1f)) { PaneLabel("译文") }
+                }
+            }
+            PdfPages(
+                source.takeIf { mode != ReaderMode.TRANSLATED },
+                translated.takeIf { mode != ReaderMode.SOURCE },
+                listState,
+                Modifier.fillMaxSize(),
+            )
+        }
         if (panel != null) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { panel = null })
-            Surface(Modifier.align(if (panel == ReaderPanel.SIDEBAR) Alignment.CenterStart else Alignment.CenterEnd).width(panelWidth).fillMaxHeight().shadow(18.dp), color = skin.paper) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).clickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null,
+            ) { panel = null })
+            Surface(
+                Modifier.align(if (panel == ReaderPanel.SIDEBAR) Alignment.CenterStart else Alignment.CenterEnd)
+                    .width(panelWidth).fillMaxHeight().shadow(18.dp), color = skin.paper,
+            ) {
                 when (panel) {
-                    ReaderPanel.SIDEBAR -> ReaderSidebar(vm, documentId, currentPage, pageCount, visitedPages, sidebarTab, { sidebarTab = it }, sidebarQuery, { sidebarQuery = it }, searchResults, searching, { panel = null }, ::jumpToPage)
+                    ReaderPanel.SIDEBAR -> ReaderSidebar(
+                        vm, documentId, currentPage, pageCount, visitedPages.filter { it < pageCount }, sidebarTab,
+                        { sidebarTab = it }, sidebarQuery, { sidebarQuery = it }, searchResults, searching, searchError,
+                        { panel = null }, ::jumpToPage,
+                    )
                     ReaderPanel.AI -> AiConversationPane(vm, documentId, book, { panel = null })
                     null -> Unit
                 }
             }
         }
+        if (showJump) {
+            var input by remember { mutableStateOf("") }
+            val target = input.toIntOrNull()?.takeIf { it in 1..pageCount }
+            RetainDialog(
+                onDismiss = { showJump = false }, title = "跳转到指定页", confirmLabel = "跳转",
+                confirmEnabled = target != null,
+                onConfirm = { if (target != null) { showJump = false; jumpToPage(target - 1) } },
+            ) {
+                OutlinedTextField(
+                    value = input, onValueChange = { input = it.filter(Char::isDigit).take(9) },
+                    singleLine = true, label = { Text("页码（1–$pageCount）") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = input.isNotEmpty() && target == null,
+                )
+            }
+        }
+        favoritePage?.let { page ->
+            FavoriteDialog(page, pages.panes(mode, page), onDismiss = { favoritePage = null }) { pane, quote, note ->
+                vm.addFavorite(documentId, page, pane, quote, note)
+                favoritePage = null
+            }
+        }
     }
+}
 
-    if (showFavoriteDialog && book != null && translated != null) {
-        FavoriteDialog(pageIdx = currentPage, onDismiss = { showFavoriteDialog = false }, onConfirm = { quote, translatedQuote -> vm.addFavorite(documentId, currentPage, quote, translatedQuote); showFavoriteDialog = false })
+@Composable
+private fun ReaderModes(mode: ReaderMode, pages: ReaderPages, onSelect: (ReaderMode) -> Unit) {
+    val skin = LocalRetainColors.current
+    Row(
+        Modifier.background(skin.selection.copy(alpha = 0.6f), CircleShape)
+            .border(1.dp, skin.line, CircleShape).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        ReaderMode.entries.forEach { entry ->
+            val selected = mode == entry
+            val enabled = pages.count(entry) > 0
+            val icon = when (entry) {
+                ReaderMode.TRANSLATED -> RetainIcons.Translate
+                ReaderMode.SIDE_BY_SIDE -> RetainIcons.Compare
+                ReaderMode.SOURCE -> RetainIcons.BookOpen
+            }
+            val tint = if (!enabled) skin.muted.copy(alpha = 0.35f) else if (selected) skin.ink else skin.muted
+            Row(
+                Modifier.clip(CircleShape).background(if (selected) skin.paper else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(entry) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(icon, null, Modifier.size(14.dp), tint = tint)
+                Text(entry.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
+            }
+        }
     }
 }
 
@@ -289,19 +411,19 @@ private fun AiConversationPane(vm: AppViewModel, documentId: String, book: BookR
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState(), contentPadding = PaddingValues(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        items(bookConversations, key = { it.conversationId }) { conversation -> ConversationItem(conversation, onOpen = { openId = conversation.conversationId; vm.loadChat(conversation.conversationId) }, onDelete = { deleteTarget = conversation }) }
+                        items(bookConversations, key = { it.conversationId }) { conversation -> ConversationItem(conversation, onOpen = { openId = conversation.conversationId }, onDelete = { deleteTarget = conversation }) }
                         item { Spacer(Modifier.height(8.dp)); Button(onClick = { if (settings.ready) newDialogOpen = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型") }) { Text("新对话") }; Spacer(Modifier.height(16.dp)) }
                     }
                 }
             }
         }
         deleteTarget?.let { target -> DeleteConversationDialog(target, onDismiss = { deleteTarget = null }, onConfirm = { if (openId == target.conversationId) openId = null; vm.deleteConversation(target.conversationId); deleteTarget = null }) }
-        if (newDialogOpen) NewConversationDialog(documentId, book?.title ?: "新对话", onDismiss = { newDialogOpen = false }, onConfirm = { title -> vm.newConversation(documentId, title) { id -> openId = id; newDialogOpen = false; vm.loadChat(id) } })
+        if (newDialogOpen) NewConversationDialog(book?.title ?: "新对话", onDismiss = { newDialogOpen = false }, onConfirm = { title -> vm.newConversation(documentId, title) { id -> openId = id; newDialogOpen = false } })
     }
 }
 
 @Composable
-private fun ReaderSidebar(vm: AppViewModel, documentId: String, currentPage: Int, pageCount: Int, visitedPages: List<Int>, tab: ReaderSidebarTab, onTab: (ReaderSidebarTab) -> Unit, query: String, onQuery: (String) -> Unit, searchResults: List<PdfSearchHit>, searching: Boolean, onClose: () -> Unit, onJumpToPage: (Int) -> Unit) {
+private fun ReaderSidebar(vm: AppViewModel, documentId: String, currentPage: Int, pageCount: Int, visitedPages: List<Int>, tab: ReaderSidebarTab, onTab: (ReaderSidebarTab) -> Unit, query: String, onQuery: (String) -> Unit, searchResults: List<PdfSearchHit>, searching: Boolean, searchError: String?, onClose: () -> Unit, onJumpToPage: (Int, BookPane?) -> Unit) {
     val favorites by vm.favorites.collectAsState()
     val skin = LocalRetainColors.current
     val bookFavorites = favorites.filter { it.documentId == documentId }
@@ -324,9 +446,9 @@ private fun ReaderSidebar(vm: AppViewModel, documentId: String, currentPage: Int
                 when {
                     searching -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), color = skin.accent) }
                     query.trim().length < 2 -> Text("搜索结果会列出页码，点击即可跳转。", color = skin.muted, fontSize = 12.sp)
-                    searchResults.isEmpty() -> Text("没有找到匹配内容。", color = skin.muted, fontSize = 12.sp)
+                    searchResults.isEmpty() -> Text(searchError ?: "没有找到匹配内容。", color = skin.muted, fontSize = 12.sp)
                     else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(searchResults, key = { "${it.page}:${it.snippet}" }) { hit -> Card(onClick = { onJumpToPage(hit.page) }, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = skin.bg)) { Column(Modifier.padding(12.dp)) { Text("第 ${hit.page + 1} 页", fontSize = 11.sp, color = skin.accent, fontWeight = FontWeight.SemiBold); Text(hit.snippet, fontSize = 12.sp, color = skin.ink, maxLines = 3, overflow = TextOverflow.Ellipsis) } } }
+                        items(searchResults, key = { "${it.pane}:${it.page}" }) { hit -> Card(onClick = { onJumpToPage(hit.page, hit.pane) }, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = skin.bg)) { Column(Modifier.padding(12.dp)) { Text("${hit.pane.label}第 ${hit.page + 1} 页", fontSize = 11.sp, color = skin.accent, fontWeight = FontWeight.SemiBold); Text(hit.snippet, fontSize = 12.sp, color = skin.ink, maxLines = 3, overflow = TextOverflow.Ellipsis) } } }
                     }
                 }
             }
@@ -334,14 +456,14 @@ private fun ReaderSidebar(vm: AppViewModel, documentId: String, currentPage: Int
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { EmptyState(RetainIcons.Bookmark, "还没有书签", "在阅读页点书签按钮保存选段") }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(bookFavorites, key = { it.favoriteId }) { favorite -> Card(onClick = { onJumpToPage(favorite.pageIdx) }, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = skin.bg)) { Column(Modifier.padding(12.dp)) { Text("第 ${favorite.pageIdx + 1} 页", fontSize = 11.sp, color = skin.accent, fontWeight = FontWeight.SemiBold); Text(favorite.quoteText, fontSize = 12.sp, color = skin.ink, maxLines = 4, overflow = TextOverflow.Ellipsis); if (favorite.note.isNotBlank()) Text(favorite.note, fontSize = 11.sp, color = skin.muted, maxLines = 2) } } }
+                    items(bookFavorites, key = { it.favoriteId }) { favorite -> Card(onClick = { onJumpToPage(favorite.pageIdx, favorite.pane) }, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = skin.bg)) { Column(Modifier.padding(12.dp)) { Text("${favorite.pane.label}第 ${favorite.pageIdx + 1} 页", fontSize = 11.sp, color = skin.accent, fontWeight = FontWeight.SemiBold); Text(favorite.quoteText, fontSize = 12.sp, color = skin.ink, maxLines = 4, overflow = TextOverflow.Ellipsis); if (favorite.note.isNotBlank()) Text(favorite.note, fontSize = 11.sp, color = skin.muted, maxLines = 2) } } }
                 }
             }
             ReaderSidebarTab.VISITED -> if (visitedPages.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { EmptyState(RetainIcons.Clock, "还没有阅读足迹", "翻页后会记录最近访问的页面") }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(visitedPages, key = { it }) { page -> TextButton(onClick = { onJumpToPage(page) }, modifier = Modifier.fillMaxWidth()) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text("第 ${page + 1} 页", color = if (page == currentPage) skin.accent else skin.ink); Spacer(Modifier.weight(1f)); if (page == currentPage) Text("当前", fontSize = 11.sp, color = skin.accent) } } }
+                    items(visitedPages, key = { it }) { page -> TextButton(onClick = { onJumpToPage(page, null) }, modifier = Modifier.fillMaxWidth()) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text("第 ${page + 1} 页", color = if (page == currentPage) skin.accent else skin.ink); Spacer(Modifier.weight(1f)); if (page == currentPage) Text("当前", fontSize = 11.sp, color = skin.accent) } } }
                 }
             }
         }
@@ -365,33 +487,10 @@ private fun DeleteConversationDialog(row: ConversationRow, onDismiss: () -> Unit
 }
 
 @Composable
-private fun NewConversationDialog(documentId: String, title: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+private fun NewConversationDialog(title: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var name by remember { mutableStateOf(title) }
     RetainDialog(onDismiss = onDismiss, title = "新对话", confirmLabel = "开始", onConfirm = { onConfirm(name) }, confirmEnabled = name.isNotBlank()) { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("对话标题") }, modifier = Modifier.fillMaxWidth()) }
 }
-
-private fun searchPdf(context: Context, file: File, query: String): List<PdfSearchHit> = runCatching {
-    PDFBoxResourceLoader.init(context)
-    val needle = query.trim().lowercase()
-    if (needle.length < 2) return@runCatching emptyList()
-    PDDocument.load(file).use { document ->
-        val stripper = PDFTextStripper()
-        buildList {
-            for (page in 1..document.numberOfPages) {
-                stripper.startPage = page
-                stripper.endPage = page
-                val text = stripper.getText(document).replace(Regex("\\s+"), " ").trim()
-                val at = text.lowercase().indexOf(needle)
-                if (at >= 0) {
-                    val start = (at - 48).coerceAtLeast(0)
-                    val end = (at + needle.length + 96).coerceAtMost(text.length)
-                    add(PdfSearchHit(page - 1, text.substring(start, end)))
-                }
-                if (size >= 200) break
-            }
-        }
-    }
-}.getOrDefault(emptyList())
 
 @Composable
 private fun ReaderChromeButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
@@ -424,32 +523,36 @@ private fun PaneLabel(text: String) {
 }
 
 @Composable
-private fun FavoriteDialog(pageIdx: Int, onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
+private fun FavoriteDialog(
+    pageIdx: Int,
+    panes: List<BookPane>,
+    onDismiss: () -> Unit,
+    onConfirm: (BookPane, String, String) -> Unit,
+) {
+    var pane by remember { mutableStateOf(panes.first()) }
     var quote by remember { mutableStateOf("") }
-    var translatedQuote by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
     RetainDialog(
-        onDismiss = onDismiss,
-        title = "收藏第 ${pageIdx + 1} 页的选段",
-        confirmLabel = "收藏",
-        onConfirm = { onConfirm(quote, translatedQuote) },
-        confirmEnabled = quote.isNotBlank(),
+        onDismiss = onDismiss, title = "收藏第 ${pageIdx + 1} 页的选段", confirmLabel = "收藏",
+        onConfirm = { onConfirm(pane, quote.trim(), note.trim()) }, confirmEnabled = quote.isNotBlank(),
     ) {
-        Column {
-                OutlinedTextField(
-                    value = quote, onValueChange = { quote = it },
-                    label = { Text("原文摘录") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = translatedQuote, onValueChange = { translatedQuote = it },
-                    label = { Text("备注 / 译文摘录(可选)") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
-                )
+        if (panes.size > 1) {
+            Row {
+                panes.forEach { option ->
+                    TextButton(onClick = { pane = option }) {
+                        Text(if (option == pane) "✓ ${option.label}" else option.label)
+                    }
+                }
+            }
         }
+        OutlinedTextField(
+            value = quote, onValueChange = { quote = it },
+            label = { Text("${pane.label}摘录") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = note, onValueChange = { note = it },
+            label = { Text("备注（可选）") }, modifier = Modifier.fillMaxWidth(), minLines = 2,
+        )
     }
-}
-
-private fun countPages(file: File): Int = try {
-    PdfDocumentHolder(file).use { it.pageCount }
-} catch (e: Exception) {
-    0
 }

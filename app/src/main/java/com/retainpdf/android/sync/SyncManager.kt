@@ -12,6 +12,7 @@ import com.retainpdf.android.core.sync.WebDavBackend
 import com.retainpdf.android.core.sync.WebDavConfig
 import com.retainpdf.android.data.AppDatabase
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -199,9 +200,13 @@ class SyncManager private constructor(private val context: Context) {
                 }
             }
             val store = com.retainpdf.android.core.sync.SyncStore(backend, File(db.dataRoot, "sync-work"))
-            val latency = store.probe()
-            store.endCycle()
-            true to "连接正常(${latency}ms)"
+            try {
+                val latency = store.probe()
+                true to "连接正常(${latency}ms)"
+            } finally {
+                // Probe failures must also clear SAF/WebDAV temporary files and caches.
+                store.endCycle()
+            }
         } catch (e: Exception) {
             false to (e.message ?: e.toString())
         }
@@ -247,6 +252,9 @@ class SyncManager private constructor(private val context: Context) {
                 )
                 refreshStatus()
                 report
+            } catch (e: CancellationException) {
+                // 取消是生命周期信号，不能把它记成同步失败后吞掉，否则退出页面时任务会继续占用资源。
+                throw e
             } catch (e: Exception) {
                 val lastRun = JSONObject()
                     .put("started_at", startedAt)
@@ -277,6 +285,7 @@ class SyncManager private constructor(private val context: Context) {
 
     companion object {
         @Volatile
+        @Suppress("StaticFieldLeak") // The constructor always receives context.applicationContext.
         private var instance: SyncManager? = null
 
         fun get(context: Context): SyncManager =

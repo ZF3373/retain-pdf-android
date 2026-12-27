@@ -1,8 +1,7 @@
 package com.retainpdf.android.data
 
-import com.retainpdf.android.core.Json
+import com.retainpdf.android.core.sync.SyncFiles
 import com.retainpdf.android.core.db.Sql
-import org.json.JSONArray
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
@@ -37,11 +36,21 @@ data class JobRow(
 
 data class CollectionRow(val collectionId: String, val name: String, val parentId: String?, val count: Int)
 
+enum class BookPane(val value: String, val label: String) {
+    SOURCE("source", "原文"), TRANSLATED("translated", "译文");
+
+    companion object {
+        // 同步文件夹可能来自较旧版本或第三方写入，未知值按译文处理以免书架整个崩溃。
+        fun fromValue(value: Any?): BookPane = entries.firstOrNull { it.value == value?.toString() } ?: TRANSLATED
+    }
+}
+
 /** 阅读页的笔记(旧版的「收藏」升级成笔记,和电脑版一样进多设备同步)。 */
 data class FavoriteRow(
     val favoriteId: String,
     val documentId: String,
     val pageIdx: Int,
+    val pane: BookPane,
     val quoteText: String,
     val note: String,
     val createdAt: String,
@@ -56,9 +65,8 @@ data class GlossaryRow(
     val enabled: Boolean,
     val entries: List<GlossaryEntry>,
     val updatedAt: String,
+    val editable: Boolean,
 )
-
-data class GlossaryEntry(val source: String, val target: String, val note: String)
 
 data class ConversationRow(
     val conversationId: String,
@@ -91,9 +99,13 @@ class Library(private val db: AppDatabase) {
 
     private fun <T> read(block: (Sql) -> T): T = db.use(block)
 
-    fun books(query: String? = null, readingStatus: String? = null, collectionId: String? = null): List<BookRow> = read { sql ->
+    fun books(query: String? = null, readingStatus: String? = null, collectionId: String? = null, documentId: String? = null): List<BookRow> = read { sql ->
         var where = "WHERE i.item_type NOT IN ('note', 'annotation') AND i.deleted_at IS NULL AND f.file_id IS NOT NULL"
         val args = mutableListOf<Any?>()
+        if (documentId != null) {
+            where += " AND i.item_id = ?"
+            args += documentId
+        }
         if (!query.isNullOrBlank()) {
             where += " AND (r.title LIKE ? OR f.source_filename LIKE ?)"
             args += "%$query%"
@@ -120,8 +132,11 @@ class Library(private val db: AppDatabase) {
             """.trimIndent(),
             args,
         ).rows
-        val memberships = sql.query("SELECT collection_id, item_id FROM collection_items").rows
-            .groupBy({ it[1] as String }, { it[0] as String })
+        val memberships = if (documentId == null) {
+            sql.query("SELECT collection_id, item_id FROM collection_items")
+        } else {
+            sql.query("SELECT collection_id, item_id FROM collection_items WHERE item_id = ?", listOf(documentId))
+        }.rows.groupBy({ it[1] as String }, { it[0] as String })
         rows.map { row ->
             BookRow(
                 documentId = row[0] as String,
@@ -141,7 +156,7 @@ class Library(private val db: AppDatabase) {
         }
     }
 
-    fun book(documentId: String): BookRow? = books().firstOrNull { it.documentId == documentId }
+    fun book(documentId: String): BookRow? = books(documentId = documentId).firstOrNull()
 
     fun jobsFor(documentId: String): List<JobRow> = read { sql ->
         sql.query(
@@ -166,19 +181,14 @@ class Library(private val db: AppDatabase) {
         jobsFor(documentId).filter { it.status == "succeeded" && it.workflow != "ocr" }
 
     fun sourcePdf(book: BookRow): File? = read { sql ->
-        val stored = sql.query(
-            "SELECT stored_path FROM uploads WHERE content_hash = ? ORDER BY uploaded_at DESC LIMIT 1",
+        sql.query(
+            "SELECT stored_path FROM uploads WHERE content_hash = ? ORDER BY uploaded_at DESC",
             listOf(book.documentId),
-        ).rows.firstOrNull()?.get(0) as? String ?: return@read null
-        resolveDataPath(stored)
+        ).rows.firstNotNullOfOrNull { resolveDataPath(it[0] as String) }
     }
 
-    fun resolveDataPath(stored: String): File? {
-        val stripped = stored.removePrefix("{{data_root}}").trimStart('/')
-        val file = File(stripped)
-        val absolute = if (file.isAbsolute) file else File(db.dataRoot, stripped)
-        return absolute.takeIf { it.isFile }
-    }
+    private fun resolveDataPath(stored: String): File? =
+        SyncFiles.resolveStored(db.dataRoot, stored)?.takeIf { it.isFile }
 
     /** 任务的译文 PDF:产物登记 translated_pdf,或 artifacts_json.output_pdf。 */
     fun translatedPdf(jobId: String): File? = read { sql ->
@@ -239,47 +249,58 @@ class Library(private val db: AppDatabase) {
         val now = nowIso()
         db.use { sql ->
             sql.exec(
-                "UPDATE item_files SET last_opened_at = ?, updated_at = ? WHERE file_id = ?",
+                """UPDATE item_files SET last_opened_at = ?, updated_at = ?,
+                   reading_status = CASE WHEN reading_status = 'unread' THEN 'reading' ELSE reading_status END
+                   WHERE file_id = ?""",
                 listOf(now, now, documentId),
             )
         }
     }
 
     /** 导入本地 PDF:与电脑版相同的编号规则(条目编号 = 内容 sha256)。 */
-    fun importPdf(source: File, filename: String, pageCount: Int): String {
-        val bytes = source.readBytes()
-        val hash = Json.sha256Hex(bytes)
+    fun importPdf(tempFile: File, filename: String, pageCount: Int): String {
+        require(pageCount > 0) { "PDF 没有可读页面" }
+        val hash = SyncFiles.sha256File(tempFile)
+        val bytes = tempFile.length()
         val now = nowIso()
         val title = filename.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { filename }
-        db.use { sql ->
-            sql.transaction {
-                val existing = sql.query(
-                    "SELECT item_id FROM library_items WHERE item_id = ?", listOf(hash),
-                ).rows.isNotEmpty()
-                if (!existing) {
-                    val uploadId = buildId()
-                    val relative = "uploads/$uploadId/$filename"
-                    val target = File(db.dataRoot, relative)
-                    target.parentFile?.mkdirs()
-                    target.writeBytes(bytes)
-                    sql.exec(
-                        "INSERT INTO uploads(upload_id, filename, stored_path, bytes, page_count, uploaded_at, developer_mode, content_hash) VALUES(?, ?, ?, ?, ?, ?, 0, ?)",
-                        listOf(uploadId, filename, relative, bytes.size.toLong(), pageCount, now, hash),
-                    )
-                    sql.exec(
-                        "INSERT INTO library_items(item_id, item_type, created_at, updated_at) VALUES(?, 'reference', ?, ?)",
-                        listOf(hash, now, now),
-                    )
-                    sql.exec(
-                        "INSERT INTO item_references(item_id, title) VALUES(?, ?)",
-                        listOf(hash, title),
-                    )
-                    sql.exec(
-                        "INSERT INTO item_files(file_id, source_filename, page_count, bytes, added_at, updated_at, item_id) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                        listOf(hash, filename, pageCount, bytes.size.toLong(), now, now, hash),
-                    )
+        var pending: File? = null
+        try {
+            db.use { sql ->
+                sql.transaction {
+                    val existing = sql.query(
+                        "SELECT item_id FROM library_items WHERE item_id = ?", listOf(hash),
+                    ).rows.isNotEmpty()
+                    if (!existing) {
+                        val uploadId = buildId()
+                        val relative = "uploads/$uploadId/book.pdf"
+                        val target = File(db.dataRoot, relative)
+                        // 文件选择器提供的名称只用于显示，磁盘路径始终由本机生成。
+                        check(target.parentFile?.mkdirs() == true) { "无法创建导入目录" }
+                        pending = target
+                        if (!tempFile.renameTo(target)) tempFile.copyTo(target)
+                        sql.exec(
+                            "INSERT INTO uploads(upload_id, filename, stored_path, bytes, page_count, uploaded_at, developer_mode, content_hash) VALUES(?, ?, ?, ?, ?, ?, 0, ?)",
+                            listOf(uploadId, filename, relative, bytes, pageCount, now, hash),
+                        )
+                        sql.exec(
+                            "INSERT INTO library_items(item_id, item_type, created_at, updated_at) VALUES(?, 'reference', ?, ?)",
+                            listOf(hash, now, now),
+                        )
+                        sql.exec(
+                            "INSERT INTO item_references(item_id, title) VALUES(?, ?)",
+                            listOf(hash, title),
+                        )
+                        sql.exec(
+                            "INSERT INTO item_files(file_id, source_filename, page_count, bytes, added_at, updated_at, item_id) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                            listOf(hash, filename, pageCount, bytes, now, now, hash),
+                        )
+                    }
                 }
             }
+        } catch (e: Exception) {
+            pending?.let { it.delete(); it.parentFile?.delete() }
+            throw e
         }
         return hash
     }
@@ -362,7 +383,7 @@ class Library(private val db: AppDatabase) {
         val args = if (documentId != null) listOf(documentId) else emptyList()
         sql.query(
             """
-            SELECT n.item_id, n.file_id, n.page, n.quote_exact, n.body, i.created_at, r.title
+            SELECT n.item_id, n.file_id, n.page, n.quote_exact, n.body, i.created_at, r.title, n.pane
             FROM item_notes n
             JOIN library_items i ON i.item_id = n.item_id
             LEFT JOIN item_references r ON r.item_id = n.file_id
@@ -372,12 +393,13 @@ class Library(private val db: AppDatabase) {
         ).rows.map { row ->
             FavoriteRow(
                 row[0] as String, row[1] as String, (row[2] as Number).toInt() - 1,
+                BookPane.fromValue(row[7]),
                 row[3] as String, row[4] as String, row[5] as String, row[6] as? String,
             )
         }
     }
 
-    fun addFavorite(documentId: String, pageIdx: Int, quote: String, note: String): String {
+    fun addFavorite(documentId: String, pageIdx: Int, pane: BookPane, quote: String, note: String): String {
         val id = "note-${buildId()}"
         val now = nowIso()
         db.use { sql ->
@@ -389,9 +411,9 @@ class Library(private val db: AppDatabase) {
                 sql.exec(
                     """
                     INSERT INTO item_notes(item_id, file_id, pane, page, quote_exact, body)
-                    VALUES(?, ?, 'translated', ?, ?, ?)
+                    VALUES(?, ?, ?, ?, ?, ?)
                     """.trimIndent(),
-                    listOf(id, documentId, pageIdx + 1, quote, note),
+                    listOf(id, documentId, pane.value, pageIdx + 1, quote, note),
                 )
             }
         }
@@ -422,20 +444,10 @@ class Library(private val db: AppDatabase) {
         sql.query(
             "SELECT glossary_id, name, source_lang, target_lang, enabled, entries_json, updated_at FROM glossaries ORDER BY updated_at DESC",
         ).rows.map { row ->
-            val entries = mutableListOf<GlossaryEntry>()
-            try {
-                val arr = JSONArray(row[5] as String)
-                for (index in 0 until arr.length()) {
-                    val entry = arr.getJSONObject(index)
-                    entries += GlossaryEntry(
-                        entry.optString("source", ""), entry.optString("target", ""), entry.optString("note", ""),
-                    )
-                }
-            } catch (e: Exception) {
-            }
+            val entries = GlossaryEntry.decode(row[5] as String)
             GlossaryRow(
                 row[0] as String, row[1] as String, row[2] as String, row[3] as String,
-                (row[4] as Number).toLong() != 0L, entries, row[6] as String,
+                (row[4] as Number).toLong() != 0L, entries.orEmpty(), row[6] as String, editable = entries != null,
             )
         }
     }
@@ -443,14 +455,7 @@ class Library(private val db: AppDatabase) {
     fun saveGlossary(glossaryId: String?, name: String, sourceLang: String, targetLang: String, enabled: Boolean, entries: List<GlossaryEntry>): String {
         val id = glossaryId ?: "glossary-${buildId()}"
         val now = nowIso()
-        val entriesJson = JSONArray().apply {
-            entries.forEach { entry ->
-                put(
-                    org.json.JSONObject().put("source", entry.source).put("target", entry.target).put("note", entry.note)
-                        .put("level", "").put("match_mode", "").put("context", ""),
-                )
-            }
-        }.toString()
+        val entriesJson = GlossaryEntry.encode(entries)
         db.use { sql ->
             if (glossaryId == null) {
                 sql.exec(

@@ -132,7 +132,15 @@ class SyncEngine(
     }
 
     /** 跑一轮同步。第一次跑时把本机现有的书库全部放进去。 */
-    fun runCycle(): SyncReport {
+    fun runCycle(): SyncReport = try {
+        runCycleInternal()
+    } finally {
+        // Keep backend caches and sync-work bounded even when setup or import fails
+        // before the normal end-of-cycle path is reached.
+        store.endCycle()
+    }
+
+    private fun runCycleInternal(): SyncReport {
         val (folderId, initialVersion) = store.ensureVersion()
         var formatVersion = initialVersion
         // 新格式的行旧版本读不了:发任何东西之前先把文件夹升上去。
@@ -202,7 +210,6 @@ class SyncEngine(
                 report.maintenanceError = e.message ?: e.toString()
             }
         }
-        store.endCycle()
         failure?.let { throw it }
         report.pending = db.pendingSummary(0).first
         return report

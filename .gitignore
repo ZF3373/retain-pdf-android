@@ -14,3 +14,6 @@ tools/interop-check/build/
 tools/interop-check/runner/target/
 *.keystore
 keystore.properties
+
+# AI 会话间的临时检查点，只留在当前工作区，避免过期状态进入版本库。
+/HANDOFF.md

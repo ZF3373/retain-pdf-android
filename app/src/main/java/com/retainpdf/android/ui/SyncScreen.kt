@@ -60,9 +60,14 @@ fun SyncScreen(vm: AppViewModel) {
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            context.contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val persisted = runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            }.isSuccess
+            if (!persisted) {
+                vm.toast("系统没有授予这个文件夹的长期访问权限，请换一个本地同步文件夹")
+                return@rememberLauncherForActivityResult
+            }
             folderUri = uri.toString()
             vm.sync.updateSettings(folderUri = uri.toString())
         }

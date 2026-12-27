@@ -98,10 +98,15 @@ class SafBackend(private val context: Context, treeUri: Uri) : SyncBackend {
             // Provider 不支持改名:复制内容到目标名再删临时文件。
             val target = parent.createFile("application/octet-stream", name)
                 ?: throw IOException("无法写入 $name")
-            context.contentResolver.openInputStream(temp.uri)?.use { input ->
-                context.contentResolver.openOutputStream(target.uri, "w")?.use { output ->
-                    input.copyTo(output)
-                }
+            try {
+                val input = context.contentResolver.openInputStream(temp.uri)
+                    ?: throw IOException("无法读取临时文件 $name")
+                val output = context.contentResolver.openOutputStream(target.uri, "w")
+                    ?: throw IOException("无法写入 $name")
+                input.use { source -> output.use { destination -> source.copyTo(destination) } }
+            } catch (e: Exception) {
+                runCatching { target.delete() }
+                throw e
             }
             temp.delete()
         }

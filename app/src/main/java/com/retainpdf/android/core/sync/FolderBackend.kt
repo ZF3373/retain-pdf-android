@@ -11,7 +11,23 @@ import java.security.SecureRandom
 class FolderBackend(private val root: File) : SyncBackend {
     override fun describe(): String = root.absolutePath
 
-    private fun path(relative: String): File = relative.split('/').fold(root) { acc, part -> File(acc, part) }
+    /**
+     * Resolve only paths relative to the selected sync root.  All callers normally
+     * pass engine-generated paths, but validating here also protects a local folder
+     * when it contains malformed or malicious sync metadata.
+     */
+    private fun path(relative: String): File {
+        require(isSafeRelativePath(relative)) { "invalid sync path: $relative" }
+        return if (relative.isEmpty()) root else relative.split('/').fold(root) { acc, part -> File(acc, part) }
+    }
+
+    private fun isSafeRelativePath(relative: String): Boolean {
+        if (relative.isEmpty() || relative.startsWith('/') || relative.startsWith('\\')) return relative.isEmpty()
+        if (relative.length >= 2 && relative[0].isLetter() && relative[1] == ':') return false
+        return relative.split('/').all { part ->
+            part.isNotEmpty() && part != "." && part != ".." && !part.contains('\\') && !part.contains(':')
+        }
+    }
 
     override fun read(path: String): Fetched = try {
         Fetched.Bytes(path(path).readBytes())

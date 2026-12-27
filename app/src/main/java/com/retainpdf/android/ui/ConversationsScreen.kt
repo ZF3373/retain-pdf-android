@@ -1,5 +1,6 @@
 package com.retainpdf.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,7 +69,7 @@ fun ConversationsScreen(vm: AppViewModel) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
                     items(conversations, key = { it.conversationId }) { conversation ->
                         Card(
-                            onClick = { openId = conversation.conversationId; vm.loadChat(conversation.conversationId) },
+                            onClick = { openId = conversation.conversationId },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
                             colors = CardDefaults.cardColors(containerColor = LocalRetainColors.current.paper),
                         ) {
@@ -123,7 +124,6 @@ fun ConversationsScreen(vm: AppViewModel) {
         NewConversationDialog(vm, onDismiss = { showNewDialog = false }) { id ->
             showNewDialog = false
             openId = id
-            vm.loadChat(id)
         }
     }
 }
@@ -167,12 +167,19 @@ private fun NewConversationDialog(vm: AppViewModel, onDismiss: () -> Unit, onOpe
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Boolean, onBack: () -> Unit) {
-    val messages by vm.chatMessages.collectAsState()
-    val streaming by vm.chatStreaming.collectAsState()
-    val busy by vm.chatBusy.collectAsState()
+    BackHandler(onBack = onBack)
+    val id = conversation.conversationId
+    val reply by vm.reply.collectAsState()
+    val mine = reply?.takeIf { it.conversationId == id }
+    val streaming = mine?.text
+    val busy = reply != null
+    var messages by remember(id) { mutableStateOf(emptyList<MessageRow>()) }
+    LaunchedEffect(id, conversation.updatedAt, mine?.questionSaved) {
+        messages = vm.messages(id)
+    }
     val books by vm.books.collectAsState()
     val skin = LocalRetainColors.current
-    var input by remember { mutableStateOf("") }
+    var input by remember(id) { mutableStateOf("") }
     val listState = rememberLazyListState()
     val bookTitle = books.firstOrNull { it.documentId == conversation.documentId }?.title
 
@@ -219,10 +226,7 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
             Button(
                 onClick = {
                     val question = input.trim()
-                    if (question.isNotEmpty()) {
-                        input = ""
-                        vm.askAi(conversation.conversationId, bookTitle, question)
-                    }
+                    if (question.isNotEmpty() && vm.askAi(id, bookTitle, question)) input = ""
                 },
                 enabled = ready && !busy && input.isNotBlank(),
             ) {

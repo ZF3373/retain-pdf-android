@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -73,7 +74,7 @@ private enum class Tab(val key: String, val label: String) {
 @Composable
 fun MainScreen(vm: AppViewModel) {
     var tab by remember { mutableStateOf(Tab.LIBRARY) }
-    var readerBook by remember { mutableStateOf<String?>(null) }
+    var readerBook by remember { mutableStateOf<ReaderRequest?>(null) }
     var search by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<BookRow?>(null) }
     var deleteTarget by remember { mutableStateOf<BookRow?>(null) }
@@ -109,7 +110,10 @@ fun MainScreen(vm: AppViewModel) {
 
     val currentReader = readerBook
     if (currentReader != null) {
-        ReaderScreen(vm, currentReader, onBack = { readerBook = null; vm.reload() })
+        Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            ReaderScreen(vm, currentReader, onBack = { readerBook = null; vm.reload() })
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        }
         return
     }
 
@@ -117,7 +121,7 @@ fun MainScreen(vm: AppViewModel) {
         Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
     }
     Box(Modifier.fillMaxSize().background(skin.bg)) {
-        Column(background.fillMaxSize()) {
+        Column(background.fillMaxSize().statusBarsPadding()) {
             // ---- 顶栏:logo 左 + pill 分栏居中(透明,浮在灰底上) ----
             Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
                 Row(
@@ -161,7 +165,7 @@ fun MainScreen(vm: AppViewModel) {
                 when (tab) {
                     Tab.LIBRARY -> LibraryScreen(
                         vm,
-                        onOpenBook = { readerBook = it },
+                        onOpenBook = { readerBook = ReaderRequest(it) },
                         onEditTitle = { renameTarget = it },
                         onDeleteBook = { deleteTarget = it },
                         onManageCollections = { membershipTarget = it },
@@ -170,7 +174,7 @@ fun MainScreen(vm: AppViewModel) {
                         vm.updateCollectionFilter(collectionId)
                         tab = Tab.LIBRARY
                     })
-                    Tab.FAVORITES -> FavoritesScreen(vm, onOpenBook = { readerBook = it })
+                    Tab.FAVORITES -> FavoritesScreen(vm, onOpenBook = { readerBook = ReaderRequest(it.documentId, it.pageIdx, it.pane) })
                     Tab.GLOSSARIES -> GlossariesScreen(vm)
                     Tab.CONVERSATIONS -> ConversationsScreen(vm)
                     Tab.SETTINGS -> SettingsScreen(

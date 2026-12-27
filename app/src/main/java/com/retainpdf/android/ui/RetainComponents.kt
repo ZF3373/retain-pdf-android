@@ -143,7 +143,7 @@ fun Modifier.paperCard(skin: RetainColors, radius: androidx.compose.ui.unit.Dp =
 
 /** 区块标题:「全部书库」+ 数量 pill(LibraryToolbar 左侧)。 */
 @Composable
-fun SectionTitle(text: String, count: Int? = null, modifier: Modifier = Modifier) {
+fun SectionTitle(text: String, modifier: Modifier = Modifier, count: Int? = null) {
     val skin = LocalRetainColors.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = skin.ink, letterSpacing = (-0.2).sp)
