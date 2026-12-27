@@ -2,6 +2,7 @@ package com.retainpdf.android.data
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import com.retainpdf.android.core.db.SerializedSql
 import com.retainpdf.android.core.db.Sql
 import com.retainpdf.android.core.sync.SyncDb
 import com.retainpdf.android.data.db.AndroidSql
@@ -19,7 +20,7 @@ class AppDatabase private constructor(context: Context) {
     val dbFile: File = File(dataRoot, "db/jobs.db")
     private val lock = Any()
     private val database: SQLiteDatabase
-    private val sql: Sql
+    private val sql: SerializedSql
     val syncDb: SyncDb
 
     init {
@@ -31,7 +32,7 @@ class AppDatabase private constructor(context: Context) {
             db.rawQuery("PRAGMA journal_mode=WAL", null).use { it.moveToFirst() }
             db.execSQL("PRAGMA foreign_keys=ON")
             db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() }
-            sql = LockedSql(AndroidSql(db), lock)
+            sql = SerializedSql(AndroidSql(db))
             val hasJson1 = runCatching {
                 db.rawQuery("SELECT json_valid('{}')", null).use { it.moveToFirst() }
             }.isSuccess
@@ -58,13 +59,10 @@ class AppDatabase private constructor(context: Context) {
     fun <T> use(block: (Sql) -> T): T = synchronized(lock) { block(sql) }
 
     fun close() {
-        synchronized(lock) { database.close() }
-    }
-
-    private class LockedSql(private val inner: Sql, private val lock: Any) : Sql {
-        override fun exec(sql: String, args: List<Any?>) = synchronized(lock) { inner.exec(sql, args) }
-        override fun query(sql: String, args: List<Any?>) = synchronized(lock) { inner.query(sql, args) }
-        override fun <T> transaction(block: () -> T): T = synchronized(lock) { inner.transaction(block) }
+        synchronized(lock) {
+            sql.close()
+            database.close()
+        }
     }
 
     companion object {
