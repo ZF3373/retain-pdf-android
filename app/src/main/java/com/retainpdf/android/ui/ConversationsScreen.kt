@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -30,9 +33,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -45,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -67,36 +72,56 @@ fun ConversationsScreen(vm: AppViewModel) {
     val current = conversations.firstOrNull { it.conversationId == openId }
 
     if (current == null) {
-        Box(Modifier.fillMaxSize()) {
+        val skin = LocalRetainColors.current
+        Box(Modifier.fillMaxSize().background(skin.bg)) {
             if (conversations.isEmpty()) {
-                EmptyState(
-                    RetainIcons.Sparkles, "还没有 AI 对话",
-                    if (settings.ready) "点右下角「新对话」开始提问;电脑版的对话也会同步到这里"
-                    else "先在设置 → AI 接口里填好 API Key 与模型;电脑版的对话记录会同步到这里",
-                )
-            } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
-                    items(conversations, key = { it.conversationId }) { conversation ->
-                        Card(
-                            onClick = { openId = conversation.conversationId },
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                            colors = CardDefaults.cardColors(containerColor = LocalRetainColors.current.paper),
-                        ) {
-                            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(conversation.title.ifBlank { "未命名对话" }, style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        (if (conversation.documentId != null) "按书 · " else "全局 · ") + formatCardDate(conversation.updatedAt),
-                                        style = MaterialTheme.typography.bodySmall, color = LocalRetainColors.current.muted,
-                                    )
-                                }
-                                IconButton(onClick = { deleteTarget = conversation }) {
-                                    Icon(RetainIcons.Trash, "删除对话", tint = LocalRetainColors.current.muted)
-                                }
-                            }
+                Column(
+                    Modifier.align(Alignment.Center).padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Surface(
+                        Modifier.size(64.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = skin.accentWeak,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(RetainIcons.Sparkles, null, Modifier.size(30.dp), tint = skin.accent)
                         }
                     }
-                    item { Spacer(Modifier.height(88.dp)) }
+                    Spacer(Modifier.height(18.dp))
+                    Text("把问题交给你的阅读助手", style = MaterialTheme.typography.headlineSmall, color = skin.ink)
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        if (settings.ready) "从论文总结、概念解释或下一步阅读开始。"
+                        else "先在设置 → AI 接口完成配置，再开始提问。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = skin.muted,
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    Button(onClick = {
+                        if (settings.ready) showNewDialog = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型")
+                    }) {
+                        Icon(RetainIcons.Plus, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text("新建对话")
+                    }
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 104.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item(key = "conversation-header") {
+                        ConversationListHeader(conversations.size, settings.ready)
+                    }
+                    items(conversations, key = { it.conversationId }) { conversation ->
+                        ConversationCard(
+                            conversation,
+                            onClick = { openId = conversation.conversationId },
+                            onDelete = { deleteTarget = conversation },
+                        )
+                    }
                 }
             }
             Button(
@@ -104,6 +129,7 @@ fun ConversationsScreen(vm: AppViewModel) {
                     if (settings.ready) showNewDialog = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型")
                 },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp),
+                shape = RoundedCornerShape(18.dp),
             ) {
                 Icon(RetainIcons.Plus, null)
                 Spacer(Modifier.width(6.dp))
@@ -224,18 +250,15 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
-        TopAppBar(
-            title = { Text(conversation.title.ifBlank { "对话" }, maxLines = 1) },
-            colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = skin.paper, titleContentColor = skin.ink),
-            navigationIcon = {
-                IconButton(onClick = onBack) { Icon(RetainIcons.Back, "返回", tint = skin.ink) }
-            },
-        )
+    // Keep the composer docked to the chat viewport bottom. The window resizes for
+    // the IME, while the composer itself does not add a second IME inset.
+    Column(Modifier.fillMaxSize()) {
+        ChatHeader(conversation, bookTitle, onBack)
         LazyColumn(
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier.weight(1f).fillMaxWidth().background(skin.bg),
             state = listState,
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (messages.isEmpty() && streaming == null) {
                 item(key = "welcome") {
@@ -264,35 +287,170 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Bottom,
+        ChatComposer(
+            input = input,
+            onInput = { input = it },
+            ready = ready,
+            busy = busy,
+            onSend = { send(input) },
+            onStop = vm::stopAi,
+        )
+    }
+}
+
+@Composable
+private fun ConversationListHeader(count: Int, ready: Boolean) {
+    val skin = LocalRetainColors.current
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("最近的对话", style = MaterialTheme.typography.titleLarge, color = skin.ink)
+            Text("在不同设备之间继续你的阅读思路", style = MaterialTheme.typography.bodySmall, color = skin.muted)
+        }
+        Surface(
+            shape = CircleShape,
+            color = if (ready) skin.okWeak else skin.warnWeak,
         ) {
+            Text(
+                if (ready) "$count 个对话 · 已就绪" else "需要配置接口",
+                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (ready) skin.ok else skin.warn,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ConversationCard(conversation: ConversationRow, onClick: () -> Unit, onDelete: () -> Unit) {
+    val skin = LocalRetainColors.current
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = skin.paper),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, top = 14.dp, bottom = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(Modifier.size(42.dp), shape = RoundedCornerShape(14.dp), color = skin.accentWeak) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(RetainIcons.Message, null, Modifier.size(20.dp), tint = skin.accent)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    conversation.title.ifBlank { "未命名对话" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = skin.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(5.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Surface(shape = CircleShape, color = skin.selection) {
+                        Text(
+                            if (conversation.documentId != null) "按书" else "全局",
+                            Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.muted,
+                        )
+                    }
+                    Text(formatCardDate(conversation.updatedAt), style = MaterialTheme.typography.bodySmall, color = skin.muted)
+                }
+            }
+            IconButton(onClick = onDelete) { Icon(RetainIcons.Trash, "删除对话", tint = skin.muted) }
+        }
+    }
+}
+
+@Composable
+private fun ChatHeader(conversation: ConversationRow, bookTitle: String?, onBack: () -> Unit) {
+    val skin = LocalRetainColors.current
+    Surface(
+        Modifier.fillMaxWidth(),
+        color = skin.paper,
+        shadowElevation = 1.dp,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 18.dp, top = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(RetainIcons.Back, "返回", tint = skin.ink) }
+            Surface(Modifier.size(38.dp), shape = RoundedCornerShape(13.dp), color = skin.accentWeak) {
+                Box(contentAlignment = Alignment.Center) { Icon(RetainIcons.Sparkles, null, Modifier.size(19.dp), tint = skin.accent) }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(conversation.title.ifBlank { "对话" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, color = skin.ink)
+                Text(
+                    if (conversation.documentId != null) bookTitle?.ifBlank { "按书对话" } ?: "按书对话" else "全局阅读助手",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.muted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatComposer(
+    input: String,
+    onInput: (String) -> Unit,
+    ready: Boolean,
+    busy: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val skin = LocalRetainColors.current
+    Surface(
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = skin.paper,
+        shadowElevation = 3.dp,
+        tonalElevation = 2.dp,
+    ) {
+        Column(Modifier.padding(start = 10.dp, top = 8.dp, end = 8.dp, bottom = 6.dp)) {
             OutlinedTextField(
                 value = input,
-                onValueChange = { input = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text(if (ready) "问点什么…" else "先到设置 → AI 接口填好 API Key 与模型") },
+                onValueChange = onInput,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(if (ready) "问点什么…" else "先在设置 → AI 接口完成配置") },
                 enabled = ready && !busy,
+                minLines = 1,
                 maxLines = 4,
+                shape = RoundedCornerShape(15.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = skin.bg,
+                    unfocusedContainerColor = skin.bg,
+                    disabledContainerColor = skin.bg,
+                    focusedBorderColor = skin.accent.copy(alpha = 0.65f),
+                    unfocusedBorderColor = skin.line,
+                    disabledBorderColor = skin.line.copy(alpha = 0.6f),
+                ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { send(input) }),
+                keyboardActions = KeyboardActions(onSend = { onSend() }),
             )
-            Spacer(Modifier.width(8.dp))
-            if (busy) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    TextButton(onClick = { vm.stopAi() }) { Text("停止") }
-                }
-            } else {
-                Button(
-                    onClick = { send(input) },
-                    enabled = ready && input.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                ) {
-                    Icon(RetainIcons.Send, "发送", Modifier.size(17.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("发送")
+            Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (busy) "AI 正在生成回答" else if (ready) "Enter 发送" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (busy) skin.accent else skin.muted,
+                    modifier = Modifier.weight(1f),
+                )
+                if (busy) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = skin.accent)
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(onClick = onStop, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) { Text("停止") }
+                } else {
+                    Button(
+                        onClick = onSend,
+                        enabled = ready && input.isNotBlank(),
+                        modifier = Modifier.size(42.dp),
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(0.dp),
+                    ) { Icon(RetainIcons.Send, "发送", Modifier.size(18.dp)) }
                 }
             }
         }
@@ -332,38 +490,37 @@ private fun ChatBubble(message: MessageRow, onCopy: (() -> Unit)? = null, onRetr
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
     ) {
-        Card(
-            Modifier.widthIn(max = 640.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (isUser) skin.accentWeak else skin.paper,
-                contentColor = skin.ink,
-            ),
-        ) {
-            Column(Modifier.padding(12.dp)) {
-                Text(
-                    if (isUser) "我" else "AI",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = skin.muted,
-                )
-                when {
-                    message.status == "failed" -> Text(
-                        "回答失败：${message.error ?: "未知原因"}",
-                        style = MaterialTheme.typography.bodyMedium, color = skin.danger,
-                    )
-                    message.status == "streaming" && message.content.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("思考中…", style = MaterialTheme.typography.bodyMedium, color = skin.muted)
+        if (!isUser) {
+            Surface(Modifier.size(28.dp).padding(top = 2.dp), shape = CircleShape, color = skin.accentWeak) {
+                Box(contentAlignment = Alignment.Center) { Icon(RetainIcons.Sparkles, null, Modifier.size(15.dp), tint = skin.accent) }
+            }
+            Spacer(Modifier.width(8.dp))
+        }
+        Column(Modifier.widthIn(max = 680.dp), horizontalAlignment = if (isUser) Alignment.End else Alignment.Start) {
+            Text(if (isUser) "我" else "阅读助手", style = MaterialTheme.typography.labelSmall, color = skin.muted, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+            Surface(
+                shape = if (isUser) RoundedCornerShape(19.dp, 19.dp, 5.dp, 19.dp) else RoundedCornerShape(5.dp, 19.dp, 19.dp, 19.dp),
+                color = if (isUser) skin.accentWeak else skin.paper,
+                border = if (isUser) null else androidx.compose.foundation.BorderStroke(1.dp, skin.line),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+                    when {
+                        message.status == "failed" -> Text("回答失败：${message.error ?: "未知原因"}", style = MaterialTheme.typography.bodyMedium, color = skin.danger)
+                        message.status == "streaming" && message.content.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = skin.accent)
+                            Spacer(Modifier.width(8.dp))
+                            Text("思考中…", style = MaterialTheme.typography.bodyMedium, color = skin.muted)
+                        }
+                        else -> Text(message.content, style = MaterialTheme.typography.bodyMedium, color = skin.ink)
                     }
-                    else -> Text(message.content, style = MaterialTheme.typography.bodyMedium)
-                }
-                if (message.status == "failed" && onRetry != null) {
-                    TextButton(onClick = onRetry) { Text("重试") }
-                } else if (message.role == "assistant" && message.content.isNotBlank() && onCopy != null) {
-                    TextButton(onClick = onCopy) {
-                        Icon(RetainIcons.Copy, "复制", Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("复制")
+                    if (message.status == "failed" && onRetry != null) {
+                        TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)) { Text("重试") }
+                    } else if (message.role == "assistant" && message.content.isNotBlank() && onCopy != null) {
+                        TextButton(onClick = onCopy, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)) {
+                            Icon(RetainIcons.Copy, "复制", Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("复制")
+                        }
                     }
                 }
             }

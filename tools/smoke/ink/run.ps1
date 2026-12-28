@@ -47,7 +47,7 @@ try {
     $installed += $package
     Invoke-InkAdb install -t "$apk/androidTest/debug/app-debug-androidTest.apk"
     $installed += "$package.test"
-    Invoke-InkTests -Methods input,continuousPen,isolation,pinchAndRotate,penZoom,workspace,tabPositions,media
+    Invoke-InkTests -Methods input,continuousPen,isolation,pinchAndRotate,penZoom,workspace,tabPositions,media,landscapeAiPanel
     if ($SilentRecording) { Invoke-InkTests -Methods recording }
     Invoke-InkTests -Methods reopen
     Invoke-InkAdb shell am force-stop $package

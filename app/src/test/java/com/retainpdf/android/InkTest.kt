@@ -20,6 +20,7 @@ import com.retainpdf.android.ui.decodeBrushes
 import com.retainpdf.android.ui.encodeBrushes
 import com.retainpdf.android.ui.inside
 import com.retainpdf.android.ui.hit
+import com.retainpdf.android.ui.inkColors
 import com.retainpdf.android.ui.inkPoint
 import com.retainpdf.android.ui.offset
 import org.junit.Assert.assertEquals
@@ -72,6 +73,8 @@ class InkTest {
 
     @Test fun penParametersAffectPressureMillimetresAndFlow() {
         val pen = InkBrush()
+        assertEquals(0xff000000.toInt(), inkColors.getValue("黑色"))
+        assertEquals(0xffff0000.toInt(), inkColors.getValue("红色"))
         assertEquals("0.55 mm", pen.widthLabel)
         assertEquals(0.55f / 210, pen.relativeWidth(595), 0.00001f)
         assertEquals(pen.relativeWidth(595), pen.relativeWidth(1190) * 2)
@@ -80,6 +83,8 @@ class InkTest {
         assertEquals(1.6f, pen.pressure(2f))
         assertTrue((pen.strokeColor ushr 24) > (pen.copy(flow = 10).strokeColor ushr 24))
         assertTrue((pen.strokeColor ushr 24) > (Nib.HIGHLIGHTER.defaultBrush().strokeColor ushr 24))
+        assertEquals(0xffff0000.toInt(), pen.strokeColor)
+        assertEquals(0xff000000.toInt(), pen.copy(color = inkColors.getValue("黑色")).strokeColor)
         val a = InkPoint(0.1f, 0.1f)
         val b = InkPoint(0.8f, 0.8f)
         assertEquals(b, pen.filtered(null, b, false))

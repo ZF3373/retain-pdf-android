@@ -11,8 +11,10 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 internal val inkColors = linkedMapOf(
-    "黑色" to 0xff202532.toInt(), "红色" to 0xffe63b45.toInt(), "蓝色" to 0xff2976e9.toInt(),
-    "绿色" to 0xff20a877.toInt(), "黄色" to 0xffffc62b.toInt(),
+    // Preset ink uses saturated screen colors so handwriting stays legible on
+    // both the white PDF page and the light blue annotation canvas.
+    "黑色" to 0xff000000.toInt(), "红色" to 0xffff0000.toInt(), "蓝色" to 0xff0000ff.toInt(),
+    "绿色" to 0xff008000.toInt(), "黄色" to 0xffffd600.toInt(),
 )
 
 internal enum class Nib(val label: String, val minWidth: Int, val maxWidth: Int) {
@@ -44,9 +46,12 @@ internal data class InkBrush(
 
     val strokeColor: Int get() {
         val opacity = when (nib) {
-            Nib.PEN -> 0.30f + flow * 0.007f
+            // A pen should look like ink, rather than a pale overlay. Keep a
+            // small flow range for existing brush controls and reach full
+            // opacity at the default flow value.
+            Nib.PEN -> (0.72f + flow * 0.0035f).coerceAtMost(1f)
             Nib.HIGHLIGHTER -> 0.12f + flow * 0.003f
-            Nib.PENCIL -> 0.18f + flow * 0.0055f
+            Nib.PENCIL -> (0.55f + flow * 0.0055f).coerceAtMost(1f)
         }
         return (color and 0xffffff) or ((opacity * 255).roundToInt() shl 24)
     }

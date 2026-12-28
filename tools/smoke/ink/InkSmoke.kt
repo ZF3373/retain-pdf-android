@@ -161,6 +161,24 @@ class InkSmoke {
         SystemClock.sleep(180)
     }
 
+    @Test fun landscapeAiPanel() {
+        createBook()
+        open()
+        val full = page()
+        icon("AI 问答")
+        val chat = text("新对话").visibleBounds
+        val split = page()
+        val panelWidth = full.width() - split.width()
+        assertTrue("PDF $split, chat $chat", split.right < chat.left)
+        assertTrue("panel width $panelWidth", panelWidth in 1..(device.displayWidth * 0.4f + 1).toInt())
+        jump(1, 2)
+        assertEquals(split.width(), page("原文第 2 页").width())
+        text("新对话")
+        device.pressBack()
+        assertTrue(device.wait(Until.gone(By.text("新对话")), 3000))
+        assertEquals(full.width(), page("原文第 2 页").width())
+    }
+
     @Test fun input() {
         createBook()
         open()
@@ -172,7 +190,7 @@ class InkSmoke {
         assertEquals(0.2f, one.points.first().x, 0.005f)
         assertEquals(0.8f, one.points.last().x, 0.005f)
         assertEquals(0.25f, one.points.first().y, 0.005f)
-        assertEquals(0xffe63b45.toInt() and 0xffffff, one.color and 0xffffff)
+        assertEquals(0xffff0000.toInt(), one.color)
         assertEquals(0.55f * 72f / 25400, one.width, 0.000001f)
         icon("钢笔")
         val range = desc("粗细").visibleBounds
@@ -183,7 +201,7 @@ class InkSmoke {
         icon("蓝色")
         draw(box, 0.5f)
         val two = awaitStrokes(2).last()
-        assertEquals(0x2976e9, two.color and 0xffffff)
+        assertEquals(0xff0000ff.toInt(), two.color)
         assertEquals(2.05f * 72f / 25400, two.width, 0.000001f)
         icon("橡皮擦")
         device.click(box.centerX(), box.centerY())
@@ -290,8 +308,7 @@ class InkSmoke {
             tap("钢笔 · 0.55 mm")
             draw(box, 0.45f)
             val green = awaitStrokes(1).single()
-            assertEquals(0x20a877, green.color and 0xffffff)
-            assertTrue((green.color ushr 24) in 75..78)
+            assertEquals(0xb8008000.toInt(), green.color) // 0% 出墨时透明通道为 72% × 255，取整为 184。
             icon("框选笔迹")
             device.swipe(box.left + box.width() / 10, box.top + box.height() / 4,
                 box.right - box.width() / 10, box.bottom - box.height() / 4, 22)
@@ -310,7 +327,7 @@ class InkSmoke {
             draw(first, 0.65f)
             val mark = awaitStrokes(1).single()
             assertTrue(mark.width > green.width * 8)
-            assertEquals(0xffc62b, mark.color and 0xffffff)
+            assertEquals(0xffd600, mark.color and 0xffffff)
             tap(labels[2])
             id = ids[2]
             page()

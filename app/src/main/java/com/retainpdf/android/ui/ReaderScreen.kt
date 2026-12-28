@@ -258,6 +258,14 @@ private fun ReaderContent(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val panelWidth = if (maxWidth < 600.dp) maxWidth * 0.9f else 360.dp
         val compact = maxWidth < 750.dp
+        // Reserve the split layout for a landscape tablet. This keeps a phone in
+        // its familiar reader layout and gives a portrait tablet the full page.
+        val tabletLandscape = maxWidth >= 840.dp && maxWidth > maxHeight
+        val aiPanelWidth = if (tabletLandscape) minOf(400.dp, maxWidth * 0.40f) else panelWidth
+        // On a landscape tablet keep the document and AI conversation visible at
+        // the same time. On other window sizes the conversation remains a pane,
+        // but it never dims the document with a modal black scrim.
+        val splitAiPanel = panel == ReaderPanel.AI && tabletLandscape
         // 初始页由 LazyListState 构造器设置。没有挂载列表时调用 scrollToItem 会一直等待布局。
         val listState = remember(mode, maxWidth, ink.enabled) { LazyListState(position.page) }
         val initial = remember(listState) { position }
@@ -304,7 +312,7 @@ private fun ReaderContent(
                 vm.toast("本机没有${pane.label}第 ${page + 1} 页")
                 return
             }
-            panel = null
+            if (!splitAiPanel) panel = null
             if (next != mode) changeMode(next, ReaderPosition(page))
             else scope.launch { listState.scrollToItem(page.coerceIn(0, pageCount - 1)) }
         }
@@ -318,67 +326,86 @@ private fun ReaderContent(
             derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
         }
         val sheet = if (ink.enabled) ink.target(currentPage, mode, currentPage..(lastVisible ?: currentPage)) else null
-        Column(Modifier.fillMaxSize().background(skin.bg)) {
-            if (ink.enabled) {
-                InkHeader(ink, sheet, media, currentPage, pageCount, { showJump = true }, ::finishWriting, onBack, modeButtons)
-            } else Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = 6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReaderChromeButton(RetainIcons.Back, "返回", onBack)
-                    Text(
-                        book?.title ?: "阅读", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                    )
-                    if (!compact) {
-                        modeButtons()
-                        Spacer(Modifier.weight(0.3f))
-                    }
-                    TextButton(onClick = { showJump = true }) {
-                        Text("${currentPage + 1} / $pageCount", fontSize = 13.sp, color = skin.ink)
-                    }
-                    ReaderChromeButton(RetainIcons.Search, "打开侧栏") {
-                        sidebarTab = ReaderSidebarTab.SEARCH
-                        panel = ReaderPanel.SIDEBAR
-                    }
-                    ReaderChromeButton(RetainIcons.BookmarkPlus, "收藏本页") { favoritePage = currentPage }
-                    ReaderChromeButton(RetainIcons.Edit, "手写批注") {
-                        tools.enabled = true
-                        tools.action = InkAction.DRAW
-                        tools.panel = InkPanel.BRUSH
-                    }
-                    ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = ReaderPanel.AI }
-                }
-                if (compact) Box(Modifier.align(Alignment.CenterHorizontally)) { modeButtons() }
-            }
-            if (mode == ReaderMode.SIDE_BY_SIDE) {
-                Row {
-                    Box(Modifier.weight(1f)) { PaneLabel("原文") }
-                    Box(Modifier.weight(1f)) { PaneLabel("译文") }
-                }
-            }
-            Box(Modifier.fillMaxSize().background(if (ink.enabled) InkCanvasColor else skin.bg)) {
-                PdfPages(
-                    source.takeIf { mode != ReaderMode.TRANSLATED },
-                    translated.takeIf { mode != ReaderMode.SOURCE },
-                    listState,
-                    ink,
-                    Modifier.fillMaxSize().padding(end = if (ink.enabled) 60.dp else 0.dp),
-                    onPageReady = if (pendingPanes.isEmpty()) null else { pane, page ->
-                        if (page == initial.page) pendingPanes = pendingPanes - pane
-                    },
-                )
+        Row(Modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .then(if (splitAiPanel) Modifier.weight(1f) else Modifier.fillMaxWidth())
+                    .fillMaxHeight()
+                    .background(skin.bg),
+            ) {
                 if (ink.enabled) {
-                    InkToolbar(ink, sheet, media, vm::toast,
-                        onSearch = { panel = ReaderPanel.SIDEBAR },
-                        onBookmark = { favoritePage = currentPage },
-                        onChat = { panel = ReaderPanel.AI },
-                        onJump = { showJump = true }, modes = modeButtons)
+                    InkHeader(ink, sheet, media, currentPage, pageCount, { showJump = true }, ::finishWriting, onBack, modeButtons)
+                } else Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = 6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ReaderChromeButton(RetainIcons.Back, "返回", onBack)
+                        Text(
+                            book?.title ?: "阅读", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        if (!compact) {
+                            modeButtons()
+                            Spacer(Modifier.weight(0.3f))
+                        }
+                        TextButton(onClick = { showJump = true }) {
+                            Text("${currentPage + 1} / $pageCount", fontSize = 13.sp, color = skin.ink)
+                        }
+                        ReaderChromeButton(RetainIcons.Search, "打开侧栏") {
+                            sidebarTab = ReaderSidebarTab.SEARCH
+                            panel = ReaderPanel.SIDEBAR
+                        }
+                        ReaderChromeButton(RetainIcons.BookmarkPlus, "收藏本页") { favoritePage = currentPage }
+                        ReaderChromeButton(RetainIcons.Edit, "手写批注") {
+                            tools.enabled = true
+                            tools.action = InkAction.DRAW
+                            tools.panel = InkPanel.BRUSH
+                        }
+                        ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = ReaderPanel.AI }
+                    }
+                    if (compact) Box(Modifier.align(Alignment.CenterHorizontally)) { modeButtons() }
+                }
+                if (mode == ReaderMode.SIDE_BY_SIDE) {
+                    Row {
+                        Box(Modifier.weight(1f)) { PaneLabel("原文") }
+                        Box(Modifier.weight(1f)) { PaneLabel("译文") }
+                    }
+                }
+                Box(Modifier.fillMaxSize().background(if (ink.enabled) InkCanvasColor else skin.bg)) {
+                    PdfPages(
+                        source.takeIf { mode != ReaderMode.TRANSLATED },
+                        translated.takeIf { mode != ReaderMode.SOURCE },
+                        listState,
+                        ink,
+                        Modifier.fillMaxSize().padding(end = if (ink.enabled) 60.dp else 0.dp),
+                        onPageReady = if (pendingPanes.isEmpty()) null else { pane, page ->
+                            if (page == initial.page) pendingPanes = pendingPanes - pane
+                        },
+                    )
+                    if (ink.enabled) {
+                        InkToolbar(ink, sheet, media, vm::toast,
+                            onSearch = { panel = ReaderPanel.SIDEBAR },
+                            onBookmark = { favoritePage = currentPage },
+                            onChat = { panel = ReaderPanel.AI },
+                            onJump = { showJump = true }, modes = modeButtons)
+                    }
+                }
+            }
+            if (splitAiPanel) {
+                Surface(
+                    Modifier.width(aiPanelWidth).fillMaxHeight().shadow(18.dp),
+                    color = skin.paper,
+                ) {
+                    AiConversationPane(vm, documentId, book, { panel = null })
                 }
             }
         }
-        if (panel != null) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).clickable(
-                interactionSource = remember { MutableInteractionSource() }, indication = null,
-            ) { panel = null })
+        if (panel != null && !splitAiPanel) {
+            // The AI pane is intentionally non-modal so the document stays at
+            // its normal brightness and remains usable beside the conversation.
+            if (panel == ReaderPanel.SIDEBAR) {
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).clickable(
+                    interactionSource = remember { MutableInteractionSource() }, indication = null,
+                ) { panel = null })
+            }
             Surface(
                 Modifier.align(if (panel == ReaderPanel.SIDEBAR) Alignment.CenterStart else Alignment.CenterEnd)
                     .width(panelWidth).fillMaxHeight().shadow(18.dp), color = skin.paper,
@@ -475,7 +502,7 @@ private fun AiConversationPane(vm: AppViewModel, documentId: String, book: BookR
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState(), contentPadding = PaddingValues(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        items(bookConversations, key = { it.conversationId }) { conversation -> ConversationItem(conversation, onOpen = { openId = conversation.conversationId }, onDelete = { deleteTarget = conversation }) }
+                        items(bookConversations, key = { it.conversationId }) { conversation -> ConversationCard(conversation, onClick = { openId = conversation.conversationId }, onDelete = { deleteTarget = conversation }) }
                         item { Spacer(Modifier.height(8.dp)); Button(onClick = { if (settings.ready) newDialogOpen = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型") }) { Text("新对话") }; Spacer(Modifier.height(16.dp)) }
                     }
                 }
@@ -530,17 +557,6 @@ private fun ReaderSidebar(vm: AppViewModel, documentId: String, currentPage: Int
                     items(visitedPages, key = { it }) { page -> TextButton(onClick = { onJumpToPage(page, null) }, modifier = Modifier.fillMaxWidth()) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text("第 ${page + 1} 页", color = if (page == currentPage) skin.accent else skin.ink); Spacer(Modifier.weight(1f)); if (page == currentPage) Text("当前", fontSize = 11.sp, color = skin.accent) } } }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ConversationItem(conversation: ConversationRow, onOpen: () -> Unit, onDelete: () -> Unit) {
-    val skin = LocalRetainColors.current
-    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = skin.paper)) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text(conversation.title.ifBlank { "未命名对话" }, color = skin.ink); Text(conversation.updatedAt, fontSize = 11.sp, color = skin.muted) }
-            IconButton(onClick = onDelete) { Icon(RetainIcons.Trash, "删除", tint = skin.danger) }
         }
     }
 }
