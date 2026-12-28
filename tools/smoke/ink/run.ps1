@@ -47,7 +47,7 @@ try {
     $installed += $package
     Invoke-InkAdb install -t "$apk/androidTest/debug/app-debug-androidTest.apk"
     $installed += "$package.test"
-    Invoke-InkTests -Methods input,penDynamics,penStability,batchedPenPressure,penPressureDirections,continuousPen,isolation,twoFingerScroll,twoFingerFling,twoFingerAcrossColumns,zoomedScroll,pinchAndRotate,penZoom,workspace,tabPositions,media,landscapeAiPanel,landscapeAiModeSwitch,streamingMarkdown
+    Invoke-InkTests -Methods input,penDynamics,penStability,batchedPenPressure,penPressureDirections,continuousPen,isolation,twoFingerScroll,twoFingerFling,twoFingerAcrossColumns,zoomedScroll,pinchAndRotate,penZoom,workspace,tabPositions,media,landscapeAiPanel,landscapeAiModeSwitch,streamingMarkdown,streamingMath,selectedTextQuestion,selectedFormulaQuestion,selectionCancelAndInk,linkedReading,linkedUnequalHeights,linkedParagraphs,linkedDistantParagraphs,linkedSplitParagraphs,paragraphActions,stopAndRetryStream,syncedHighlights,translationHighlightGuards,persistentHighlights
     if ($SilentRecording) { Invoke-InkTests -Methods recording }
     Invoke-InkTests -Methods reopen
     Invoke-InkAdb shell am force-stop $package

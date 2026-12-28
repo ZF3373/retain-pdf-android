@@ -9,6 +9,9 @@ import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AiSettings
 import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.data.BookPane
+import com.retainpdf.android.data.BookHighlight
+import com.retainpdf.android.data.BookHighlights
+import com.retainpdf.android.data.HighlightRect
 import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.CollectionRow
 import com.retainpdf.android.data.ConversationRow
@@ -16,17 +19,23 @@ import com.retainpdf.android.data.FavoriteRow
 import com.retainpdf.android.data.GlossaryRow
 import com.retainpdf.android.data.Library
 import com.retainpdf.android.data.MessageRow
+import com.retainpdf.android.data.TranslationPdf
 import com.retainpdf.android.sync.SyncManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-internal data class StreamingReply(val conversationId: String, val text: String = "", val questionSaved: Boolean = false)
+internal data class StreamingReply(
+    val conversationId: String, val text: String = "", val questionSaved: Boolean = false,
+    val requestId: Any = Any(),
+)
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val db = AppDatabase.get(app)
@@ -39,6 +48,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _collections = MutableStateFlow<List<CollectionRow>>(emptyList())
     val collections: StateFlow<List<CollectionRow>> = _collections
     private val _favorites = MutableStateFlow<List<FavoriteRow>>(emptyList())
+    private val _highlightRevision = MutableStateFlow(0L)
+    internal val highlightRevision: StateFlow<Long> = _highlightRevision
     val favorites: StateFlow<List<FavoriteRow>> = _favorites
     private val _glossaries = MutableStateFlow<List<GlossaryRow>>(emptyList())
     val glossaries: StateFlow<List<GlossaryRow>> = _glossaries
@@ -184,6 +195,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun addSourceHighlight(documentId: String, page: Int, quote: String, lines: List<androidx.compose.ui.geometry.Rect>) {
+        changeHighlight {
+            val rects = lines.map { HighlightRect(it.left, it.top, it.width, it.height) }
+            if (it.addSource(documentId, page, quote, rects, library.buildId(), library.nowIso()))
+                "已高亮原文第 ${page + 1} 页" else "这段文字已高亮"
+        }
+    }
+
+    internal fun removeSourceHighlight(documentId: String, mark: BookHighlight) {
+        changeHighlight {
+            it.removeSource(documentId, mark, library.nowIso())
+            "已移除高亮"
+        }
+    }
+
+    private fun changeHighlight(block: (BookHighlights) -> String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val message = db.use { block(BookHighlights(it)) }
+                _highlightRevision.update { it + 1 }
+                toast(message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast("高亮未能保存，请重试")
+            }
+        }
+    }
+
     fun addFavorite(documentId: String, pageIdx: Int, pane: BookPane, quote: String, note: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -272,34 +312,48 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 开新对话:全局或按书;返回对话编号。 */
     fun newConversation(documentId: String?, title: String, onOpen: (String) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val id = ai.ensureMainConversation(documentId, title)
-            _conversations.value = library.conversations()
-            withContext(Dispatchers.Main) { onOpen(id) }
+        viewModelScope.launch {
+            onOpen(mainConversation(documentId, title))
         }
     }
 
-    fun askAi(conversationId: String, bookTitle: String?, question: String): Boolean {
+    internal suspend fun mainConversation(documentId: String?, title: String): String = withContext(Dispatchers.IO) {
+        val id = ai.ensureMainConversation(documentId, title)
+        _conversations.value = library.conversations()
+        id
+    }
+
+    fun askAi(conversationId: String, bookTitle: String?, question: String, imagePng: ByteArray? = null): Boolean {
         // 先占用发送状态，避免快速连点时启动两个请求。流式文本只属于发起请求的对话。
         val request = StreamingReply(conversationId)
         if (!_reply.compareAndSet(null, request)) return false
-        aiJob = viewModelScope.launch(Dispatchers.IO) {
+        fun publish(next: StreamingReply) {
+            _reply.update { if (it?.requestId === request.requestId) next else it }
+        }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val saved = request.copy(questionSaved = true)
                 val text = StringBuilder()
-                ai.ask(conversationId, bookTitle, question, onQuestionSaved = { _reply.value = saved }) { delta ->
-                    _reply.value = saved.copy(text = text.append(delta).toString())
+                withContext(Dispatchers.IO) {
+                    ai.ask(conversationId, bookTitle, question, imagePng, onQuestionSaved = { publish(saved) }) { delta ->
+                        publish(saved.copy(text = text.append(delta).toString()))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _toast.value = "AI 回答失败: ${e.message}"
             } finally {
-                _reply.value = null
-                aiJob = null
-                _conversations.value = library.conversations()
+                // 已停止的请求不能覆盖紧接着发送的下一轮，即使两次都在同一对话。
+                if (_reply.value?.requestId === request.requestId) {
+                    aiJob = null
+                    _reply.value = null
+                    _conversations.value = withContext(Dispatchers.IO) { library.conversations() }
+                }
             }
         }
+        aiJob = job
+        job.start()
         return true
     }
 
@@ -307,6 +361,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopAi() {
         if (_reply.value == null) return
         aiJob?.cancel()
+        aiJob = null
+        _reply.value = null
+        viewModelScope.launch(Dispatchers.IO) { _conversations.value = library.conversations() }
         _toast.value = "已停止生成"
     }
 
@@ -335,11 +392,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun translatedPdf(documentId: String): Pair<String, File>? = withContext(Dispatchers.IO) {
+    internal suspend fun translatedPdf(documentId: String): TranslationPdf? = withContext(Dispatchers.IO) {
         val jobs = library.translatedJobs(documentId)
         for (job in jobs) {
-            val file = library.translatedPdf(job.jobId)
-            if (file != null) return@withContext job.jobId to file
+            library.translationOutput(job.jobId)?.let { return@withContext it }
         }
         null
     }

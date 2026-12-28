@@ -4,6 +4,20 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Only the browser distribution is needed at runtime. Bundle it for offline use.
+val katexVersion = "0.16.47"
+val katex by configurations.creating { isTransitive = false }
+val mathAssets = layout.buildDirectory.dir("generated/mathAssets")
+val extractKatex by tasks.registering(Sync::class) {
+    from(zipTree(katex.elements.map { it.single() })) {
+        val root = "META-INF/resources/webjars/katex/$katexVersion/"
+        include("${root}LICENSE", "${root}dist/katex.min.js", "${root}dist/katex.min.css", "${root}dist/fonts/*.woff2")
+        eachFile { path = "math/" + path.removePrefix(root).removePrefix("dist/") }
+        includeEmptyDirs = false
+    }
+    into(mathAssets)
+}
+
 android {
     namespace = "com.retainpdf.android"
     compileSdk = 35
@@ -34,6 +48,7 @@ android {
     buildFeatures {
         compose = true
     }
+    sourceSets["main"].assets.srcDir(mathAssets)
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -42,7 +57,10 @@ android {
     }
 }
 
+tasks.named("preBuild") { dependsOn(extractKatex) }
+
 dependencies {
+    katex("org.webjars.npm:katex:$katexVersion")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")

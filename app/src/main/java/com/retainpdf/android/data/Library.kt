@@ -190,31 +190,9 @@ class Library(private val db: AppDatabase) {
     private fun resolveDataPath(stored: String): File? =
         SyncFiles.resolveStored(db.dataRoot, stored)?.takeIf { it.isFile }
 
-    /** 任务的译文 PDF:产物登记 translated_pdf,或 artifacts_json.output_pdf。 */
-    fun translatedPdf(jobId: String): File? = read { sql ->
-        val registered = sql.query(
-            "SELECT relative_path FROM job_artifact_entries WHERE job_id = ? AND artifact_key = 'translated_pdf' AND ready = 1",
-            listOf(jobId),
-        ).rows.firstOrNull()?.get(0) as? String
-        registered?.let { resolveDataPath(it) }?.let { return@read it }
-        val artifactsJson = sql.query(
-            "SELECT artifacts_json FROM artifacts WHERE job_id = ?",
-            listOf(jobId),
-        ).rows.firstOrNull()?.get(0) as? String
-        if (artifactsJson != null) {
-            try {
-                val obj = org.json.JSONObject(artifactsJson)
-                for (key in listOf("output_pdf", "previous_output_pdf")) {
-                    val path = obj.optString(key, "")
-                    if (path.isNotEmpty()) {
-                        resolveDataPath(path)?.let { return@read it }
-                    }
-                }
-            } catch (e: Exception) {
-            }
-        }
-        null
-    }
+    internal fun translationOutput(jobId: String): TranslationPdf? = read { it.translationPdf(db.dataRoot, jobId) }
+
+    fun translatedPdf(jobId: String): File? = translationOutput(jobId)?.file
 
     /** 封面/缩略图:documents/<id>/thumbnail.jpg 或 cover.jpg。 */
     fun thumbnail(documentId: String): File? {

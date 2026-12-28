@@ -47,7 +47,7 @@ internal fun InkStroke.inside(rect: Rect): Boolean = points.all {
     it.x in rect.left..rect.right && it.y in rect.top..rect.bottom
 }
 
-private fun DrawScope.selectionBox(rect: Rect, scale: Float) {
+internal fun DrawScope.selectionBox(rect: Rect, scale: Float) {
     val top = Offset(rect.left * size.width, rect.top * size.height)
     val extent = androidx.compose.ui.geometry.Size(rect.width * size.width, rect.height * size.height)
     val unit = 1.dp.toPx() / scale

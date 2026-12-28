@@ -5,6 +5,8 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.Rect
@@ -13,6 +15,9 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asImageBitmap
@@ -22,22 +27,29 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.core.content.FileProvider
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.UiSelector
 import androidx.test.uiautomator.Until
 import com.retainpdf.android.core.ai.AiProviders
 import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AppDatabase
+import com.retainpdf.android.data.BookHighlights
 import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.InkPage
 import com.retainpdf.android.data.InkRecordings
 import com.retainpdf.android.data.InkStore
 import com.retainpdf.android.data.InkStroke
 import com.retainpdf.android.data.Library
+import com.retainpdf.android.sync.SyncManager
 import com.retainpdf.android.ui.drawStroke
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.buffer
+import okio.source
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -46,8 +58,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 import kotlin.math.PI
@@ -65,29 +81,69 @@ class InkSmoke {
     private lateinit var id: String
 
     // 使用短横页，保证横屏对照模式下能同时操作两个页码。
-    private fun createBook(name: String = title, secondPageHeight: Int = 400) {
+    private fun createBook(name: String = title, secondPageHeight: Int = 400, selectionSample: Boolean = false,
+                           count: Int = 4, paragraphs: Boolean = false) {
         library.books().filter { it.title == name }.forEach { library.deleteBook(it.documentId) }
         val tmp = File.createTempFile("ink", ".pdf", context.cacheDir)
         val pdf = PdfDocument()
         try {
-            for (i in 1..4) {
+            for (i in 1..count) {
                 val height = if (i == 2) secondPageHeight else 400
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(1000, height, i).create())
                 page.canvas.drawText("$name Page $i", 40f, 60f, Paint().apply { textSize = 24f })
+                if (paragraphs && height > 1000) {
+                    // 两端相距超过一屏，只有把对侧文字带到当前视窗才能同时读到。
+                    val paint = Paint().apply { textSize = 28f }
+                    if (name == title) page.canvas.drawText("Trial 47 results", 100f, 350f, paint)
+                    else page.canvas.drawText("试验 47 的结果", 100f, height - 350f, paint)
+                } else if (paragraphs && i == 2) {
+                    val paint = Paint().apply { textSize = 24f }
+                    if (name == title) {
+                        page.canvas.drawText("Model 42 compares the results", 100f, 130f, paint)
+                        page.canvas.drawText("with control 67.", 100f, 158f, paint)
+                        page.canvas.drawText("Trial 85 is independent.", 100f, 315f, paint)
+                    } else {
+                        page.canvas.drawText("模型 42 比较各样本的结果。", 100f, 130f, paint)
+                        page.canvas.drawText("对照组 67 的数据另列。", 100f, 210f, paint)
+                        page.canvas.drawText("试验 85 独立进行。", 100f, 330f, paint)
+                    }
+                } else if (paragraphs) {
+                    val paint = Paint().apply { textSize = 24f }
+                    if (name == title) {
+                        page.canvas.drawText("Model 42 compares the results", 100f, 130f, paint)
+                        page.canvas.drawText("for each sample.", 100f, 158f, paint)
+                        page.canvas.drawText("Trial 85 is independent.", 100f, 315f, paint)
+                    } else {
+                        page.canvas.drawText("补充说明", 100f, 130f, paint)
+                        page.canvas.drawText("模型 42 对比各样本的结果。", 100f, 230f, paint)
+                        page.canvas.drawText("试验 85 独立进行。", 100f, 330f, paint)
+                    }
+                }
+                if (selectionSample) {
+                    val paint = Paint().apply { textSize = 20f }
+                    page.canvas.drawText("Selected result $i", 110f, 105f, paint)
+                    page.canvas.drawText("Second line", 110f, 135f, paint)
+                    page.canvas.drawText("Outside excerpt", 650f, 105f, paint)
+                    // 中心分数线是矢量图形，无文字层。选区外侧的红块用于检测错误裁剪。
+                    paint.color = Color.BLUE
+                    page.canvas.drawRect(450f, 195f, 550f, 205f, paint)
+                    paint.color = Color.RED
+                    page.canvas.drawRect(330f, 190f, 380f, 210f, paint)
+                }
                 pdf.finishPage(page)
             }
             tmp.outputStream().use { pdf.writeTo(it) }
         } finally { pdf.close() }
-        id = library.importPdf(tmp, "$name.pdf", 4)
+        id = library.importPdf(tmp, "$name.pdf", count)
         tmp.delete()
         context.getSharedPreferences("reader", 0).edit()
             .remove("$id.mode").remove("$id.page").remove("$id.fraction").commit()
     }
 
     // 复用同一份本地 PDF，新建两个可按创建时间区分的译文任务。
-    private fun addTranslation(job: String) {
+    private fun addTranslation(job: String, pdfId: String = id) {
         db.use { sql ->
-            val path = sql.query("SELECT stored_path FROM uploads WHERE content_hash=?", listOf(id)).rows.single()[0]
+            val path = sql.query("SELECT stored_path FROM uploads WHERE content_hash=?", listOf(pdfId)).rows.single()[0]
             sql.exec("""INSERT INTO jobs(job_id,document_id,status,created_at,updated_at,command_json,request_json,log_tail_json)
                 VALUES(?,?,'succeeded',?,?,'[]','{}','[]')""", listOf(job, id, job, job))
             sql.exec("INSERT INTO artifacts VALUES(?,?)", listOf(job, """{"output_pdf":"$path"}"""))
@@ -102,10 +158,25 @@ class InkSmoke {
         return activity
     }
 
-    private fun text(name: String) = checkNotNull(device.wait(Until.findObject(By.text(name)), 4500)) { "no text $name" }
-    private fun desc(name: String) = checkNotNull(device.wait(Until.findObject(By.desc(name)), 4500)) { "no description $name" }
+    // Compose 在原位更新文本、面板和输入框时，无障碍空闲可能早于下一次重绘。
+    // 每次轮询重新读取当前窗口，避免一直匹配旧子树。
+    private fun findFresh(selector: BySelector, timeoutMs: Long = 4500): UiObject2? {
+        val end = SystemClock.uptimeMillis() + timeoutMs
+        do {
+            refreshNodes()
+            device.findObject(selector)?.let { return it }
+            SystemClock.sleep(80)
+        } while (SystemClock.uptimeMillis() < end)
+        return null
+    }
+
+    private fun text(name: String) = checkNotNull(findFresh(By.text(name))) { "no text $name" }
+    private fun desc(name: String) = checkNotNull(findFresh(By.desc(name))) { "no description $name" }
     private fun tap(name: String) { text(name).click() }
     private fun icon(name: String) { desc(name).click() }
+    private fun refreshNodes() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.clearCache()
+    }
     private fun write() {
         icon("手写批注")
         icon("收起面板")
@@ -126,6 +197,8 @@ class InkSmoke {
         val deadline = SystemClock.uptimeMillis() + 5000
         var previous: Rect? = null
         do {
+            instrumentation.waitForIdleSync()
+            refreshNodes()
             val bounds = try {
                 device.findObject(By.desc(name))?.visibleBounds
             } catch (_: StaleObjectException) {
@@ -137,7 +210,10 @@ class InkSmoke {
             previous = bounds
             SystemClock.sleep(250)
         } while (SystemClock.uptimeMillis() < deadline)
-        error("Page did not stabilize: $name, dual=$dual, bounds=$previous")
+        val visible = device.findObjects(By.desc(Pattern.compile("[原译]文第 [0-9]+ 页"))).map { it.contentDescription to it.visibleBounds }
+        val prefs = context.getSharedPreferences("reader", 0)
+        val position = prefs.getInt("$id.page", -1) to prefs.getFloat("$id.fraction", -1f)
+        error("Page did not stabilize: $name, dual=$dual, bounds=$previous position=$position visible=$visible")
     }
 
     private fun strokes(page: Int = 0, job: String = ""): List<InkStroke> = db.use {
@@ -365,6 +441,230 @@ class InkSmoke {
         assertTrue(report, off > 0.5 && normal < off * 0.55 && strong < normal * 0.75)
     }
 
+    private fun withSelectionServer(autoReplies: Boolean = true, test: (MockWebServer) -> Unit) {
+        val ai = AiChat(db)
+        val previous = ai.settings()
+        check(!previous.hasKey)
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                ai.saveSettings("custom", "http://127.0.0.1:${server.port}/v1", "test", AiProviders.PROTOCOL_RESPONSES, "unused")
+                if (autoReplies) for (i in 1..2) server.enqueue(MockResponse().setBody("""{"output_text":"Selection answer $i"}"""))
+                test(server)
+            } finally {
+                ai.saveSettings(previous.provider, previous.baseUrl, previous.model, previous.protocol, null)
+                db.syncDb.stateSet("ai_key", "")
+            }
+        }
+    }
+
+    private fun MockWebServer.nextBody(): JSONObject {
+        val request = checkNotNull(takeRequest(6, TimeUnit.SECONDS)) { "Missing selection request" }
+        assertEquals("/v1/responses", request.path)
+        return JSONObject(request.body.readUtf8())
+    }
+
+    @Test fun selectedTextQuestion() {
+        createBook(selectionSample = true)
+        addTranslation("selection-translation")
+        withSelectionServer { server ->
+            open()
+            tap("对照")
+            jump(1, 2)
+            tap("框选提问")
+            val box = page("译文第 2 页", dual = true)
+            // 从右下向左上框住两行，排除同一行的另一栏和上方标题。
+            assertTrue(device.swipe(box.centerX(), box.top + box.height() * 38 / 100,
+                box.left + box.width() / 50, box.top + box.height() / 5, 28))
+            text("询问 AI · 译文第 2 页")
+            text("发送文字")
+            val field = checkNotNull(device.wait(Until.findObject(By.textContains("Selected result 2")), 5000))
+            assertTrue(field.text.contains("Second line"))
+            assertTrue(!field.text.contains("Outside") && !field.text.contains("Page"))
+            tap("推导公式")
+            desc("选区截图预览")
+            tap("选区文字")
+            tap("解释选段")
+            assertEquals(0, server.requestCount)
+            tap("发送文字")
+            val body = server.nextBody()
+            val parts = body.getJSONArray("input").getJSONObject(0).getJSONArray("content")
+            assertEquals(1, parts.length())
+            val question = parts.getJSONObject(0).getString("text")
+            assertTrue(question.contains("译文第 2 页") && question.contains("Selected result 2") &&
+                question.contains("Second line") && question.contains("解释选中内容"))
+            assertTrue(!question.contains("Outside") && !question.contains("Page"))
+            text("Selection answer 1")
+            val conversation = library.conversations().single { it.documentId == id }
+            assertEquals(listOf(question, "Selection answer 1"), library.messages(conversation.conversationId).map { it.content })
+            assertTrue(page("译文第 2 页", dual = true).right < desc("发送").visibleBounds.left)
+            assertTrue(strokes(1, "selection-translation").isEmpty())
+            // 保持右侧对话打开，从左侧原文再问一次，修改摘录并填写自己的问题。
+            tap("框选提问")
+            text("取消框选")
+            device.pressBack()
+            text("框选提问")
+            text("Selection answer 1")
+            tap("框选提问")
+            text("取消框选")
+            val source = page("原文第 2 页", dual = true)
+            // 起点避开系统保留的左边缘返回手势区。
+            assertTrue(device.swipe(source.left + source.width() * 8 / 100, source.top + source.height() / 5,
+                source.centerX(), source.top + source.height() * 38 / 100, 26))
+            text("询问 AI · 原文第 2 页")
+            val quote = checkNotNull(device.wait(Until.findObject(
+                By.clazz("android.widget.EditText").textContains("Selected result 2")), 5000))
+            val x = quote.visibleBounds.centerX()
+            quote.text = "Corrected excerpt"
+            device.waitForIdle()
+            if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.clearCache()
+            val fields = device.findObjects(By.clazz("android.widget.EditText")).filter {
+                it.visibleBounds.centerX() == x
+            }.sortedBy { it.visibleBounds.top }
+            assertEquals(2, fields.size)
+            assertTrue(fields.first().text.contains("Corrected excerpt"))
+            fields.last().text = "Why?"
+            tap("发送文字")
+            val second = server.nextBody().getJSONArray("input")
+            assertEquals(3, second.length())
+            val followUp = second.getJSONObject(2).getJSONArray("content").getJSONObject(0).getString("text")
+            assertEquals("【选区文字 · 原文第 2 页】\n> Corrected excerpt\n\nWhy?", followUp)
+            text("Selection answer 2")
+            assertEquals(4, library.messages(conversation.conversationId).size)
+        }
+    }
+
+    @Test fun selectedFormulaQuestion() {
+        createBook(selectionSample = true)
+        withSelectionServer { server ->
+            open()
+            val box = page()
+            repeat(2) { device.click(box.centerX(), box.centerY()); SystemClock.sleep(90) }
+            SystemClock.sleep(350)
+            tap("框选提问")
+            text("取消框选")
+            assertTrue(device.swipe(box.centerX() - box.width() / 5, box.centerY() - box.height() / 5,
+                box.centerX() + box.width() / 5, box.centerY() + box.height() / 5, 30))
+            text("询问 AI · 原文第 1 页")
+            desc("选区截图预览")
+            tap("推导公式")
+            assertEquals(0, server.requestCount)
+            tap("发送截图")
+            val parts = server.nextBody().getJSONArray("input").getJSONObject(0).getJSONArray("content")
+            assertEquals(2, parts.length())
+            val question = parts.getJSONObject(0).getString("text")
+            assertTrue(question.contains("选区截图 · 原文第 1 页") && question.contains("分步推导"))
+            val image = parts.getJSONObject(1)
+            assertEquals("input_image", image.getString("type"))
+            val bytes = Base64.getDecoder().decode(image.getString("image_url").removePrefix("data:image/png;base64,"))
+            val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+            try {
+                assertEquals(800f, bitmap.width.toFloat(), 12f)
+                assertEquals(320f, bitmap.height.toFloat(), 12f)
+                assertEquals(Color.BLUE, bitmap.getPixel(bitmap.width / 2, bitmap.height / 2))
+                assertTrue((0 until bitmap.width).none { bitmap.getPixel(it, bitmap.height / 2) == Color.RED })
+            } finally {
+                bitmap.recycle()
+            }
+            text("Selection answer 1")
+            val conversation = library.conversations().single { it.documentId == id }
+            assertEquals(listOf(question, "Selection answer 1"), library.messages(conversation.conversationId).map { it.content })
+            checkNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 3000)).text = "What next?"
+            icon("发送")
+            val followUp = server.nextBody()
+            assertEquals(3, followUp.getJSONArray("input").length())
+            assertTrue(!followUp.toString().contains("base64") && !followUp.toString().contains("input_image"))
+            text("Selection answer 2")
+        }
+    }
+
+    @Test fun selectionCancelAndInk() {
+        createBook(selectionSample = true)
+        open()
+        val box = page()
+        tap("框选提问")
+        device.pressBack()
+        text("框选提问")
+        tap("框选提问")
+        text("取消框选")
+        assertTrue(device.swipe(box.centerX() - 120, box.centerY() - 60,
+            box.centerX() + 120, box.centerY() + 60, 25))
+        desc("选区截图预览")
+        tap("取消")
+        text("框选提问")
+        fun mark() {
+            assertTrue(device.drag(box.centerX() - 200, box.centerY() - 60,
+                box.centerX() + 200, box.centerY() + 60, 25))
+        }
+        mark()
+        text("询问 AI · 原文第 1 页")
+        text("请先在设置 → AI 接口中配置模型和 API Key。")
+        // 预览替换加载提示时会改变弹窗高度，等取消按钮到达最终位置再点。
+        desc("选区截图预览")
+        tap("取消")
+        assertTrue(device.wait(Until.gone(By.text("询问 AI · 原文第 1 页")), 3000))
+        write()
+        val paper = page()
+        draw(paper, 0.5f)
+        val original = awaitStrokes(1)
+        icon("框选笔迹")
+        mark()
+        tap("询问 AI")
+        desc("选区截图预览")
+        tap("取消")
+        icon("取消选择")
+        assertEquals(original, strokes())
+        assertTrue(library.conversations().none { it.documentId == id })
+    }
+
+    // 生成时的进度动画可能让 UiAutomator 一直等到下一块 SSE 已经到达。
+    // 只在检查流式中间态时缩短框架的空闲等待，仍由 findFresh 等待真实文本。
+    private fun whileStreaming(block: () -> Unit) {
+        val config = Configurator.getInstance()
+        val previous = config.waitForIdleTimeout
+        try {
+            config.setWaitForIdleTimeout(100L)
+            block()
+        } finally {
+            config.setWaitForIdleTimeout(previous)
+        }
+    }
+
+    // 仅在本机处理这一条合成请求。等页面确实显示首段后再写第二段，避免冷启动
+    // WebView 或无障碍查询较慢时，固定间隔的第二段已把待检查的中间状态覆盖。
+    private fun ServerSocket.sendInParts(partial: String, answer: String, checkPartial: () -> Unit) {
+        fun delta(text: String) =
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":" + JSONObject.quote(text) + "}\n\n"
+        check(answer.startsWith(partial))
+        val first = delta(partial).toByteArray()
+        val last = (delta(answer.drop(partial.length)) + "data: [DONE]\n\n").toByteArray()
+        soTimeout = 6000
+        whileStreaming {
+            icon("发送")
+            accept().use { socket ->
+                socket.soTimeout = 6000
+                val input = socket.getInputStream().source().buffer()
+                check(input.readUtf8LineStrict() == "POST /v1/responses HTTP/1.1")
+                var length = 0L
+                while (true) {
+                    val line = input.readUtf8LineStrict()
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Content-Length:", ignoreCase = true)) length = line.substringAfter(':').trim().toLong()
+                }
+                check(length in 1L..65536L)
+                input.skip(length)
+                val output = socket.getOutputStream()
+                output.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n" +
+                    "Content-Length: " + (first.size + last.size) + "\r\n\r\n").toByteArray())
+                output.write(first)
+                output.flush()
+                checkPartial()
+                output.write(last)
+                output.flush()
+            }
+        }
+    }
+
     @Test fun streamingMarkdown() {
         createBook()
         val ai = AiChat(db)
@@ -374,29 +674,117 @@ class InkSmoke {
         val conversation = ai.ensureMainConversation(id, name)
         val question = "**提问原文**"
         val answer = "## 阅读要点\n- **结论**\n```kotlin\nval x = 42\n```"
-        fun delta(text: String) =
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":${JSONObject.quote(text)}}\n\n"
-        MockWebServer().use { server ->
-            server.start(InetAddress.getByName("127.0.0.1"), 0)
-            // 第一批只发标题前缀。用 SSE 注释补齐，保证第二批能一次发完。
-            val first = delta("##") + ": " + " ".repeat(160) + "\n\n"
-            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
-                .setBody(first + delta(answer.drop(2)) + "data: [DONE]\n\n")
-                .throttleBody(first.length.toLong(), 2, TimeUnit.SECONDS))
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             try {
-                ai.saveSettings("custom", "http://127.0.0.1:${server.port}/v1", "test", AiProviders.PROTOCOL_RESPONSES, "unused")
+                ai.saveSettings("custom", "http://127.0.0.1:${server.localPort}/v1", "test", AiProviders.PROTOCOL_RESPONSES, "unused")
                 open()
                 icon("AI 问答")
                 tap(name)
                 checkNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 3000)).text = question
-                icon("发送")
-                text("##")
+                server.sendInParts("##", answer) {
+                    text("##")
+                    text("停止")
+                    text(question)
+                }
                 desc("复制")
-                text(question)
                 text("阅读要点")
                 text("结论")
                 text("val x = 42")
                 assertEquals(listOf(question, answer), library.messages(conversation).map { it.content })
+            } finally {
+                ai.saveSettings(previous.provider, previous.baseUrl, previous.model, previous.protocol, null)
+                db.syncDb.stateSet("ai_key", "")
+            }
+        }
+    }
+
+    // 直接检查本地排版结果及实际高度，避免把源码或不可见的 WebView 当作渲染成功。
+    private fun awaitMath(activity: Activity, condition: String) {
+        fun find(view: View): WebView? {
+            if (view is WebView && view.isShown) return view
+            if (view is ViewGroup) for (index in 0 until view.childCount) {
+                find(view.getChildAt(index))?.let { return it }
+            }
+            return null
+        }
+        val end = SystemClock.uptimeMillis() + 7500
+        var state = "missing WebView"
+        while (SystemClock.uptimeMillis() < end) {
+            val latch = CountDownLatch(1)
+            var rendered = false
+            instrumentation.runOnMainSync {
+                val view = find(activity.window.decorView)
+                if (view == null) latch.countDown() else {
+                    check(!view.settings.allowFileAccess && !view.settings.allowContentAccess && view.settings.blockNetworkLoads)
+                    view.evaluateJavascript("""(function() {
+                        const q = s => document.querySelector(s);
+                        const root = q('#answer');
+                        return [!!(root && ($condition)), document.querySelectorAll('.katex').length,
+                            root ? root.offsetHeight * devicePixelRatio : 0];
+                    })()""") { result ->
+                        state = "result=$result viewHeight=" + view.height
+                        if (result.startsWith("[")) {
+                            val values = org.json.JSONArray(result)
+                            rendered = values.getBoolean(0) && values.getDouble(2) > 0 &&
+                                view.height + 3 >= values.getDouble(2)
+                        }
+                        latch.countDown()
+                    }
+                }
+            }
+            check(latch.await(2, TimeUnit.SECONDS))
+            if (rendered) return
+            SystemClock.sleep(100)
+        }
+        error("Formula not laid out: $state")
+    }
+
+    @Test fun streamingMath() {
+        createBook()
+        val ai = AiChat(db)
+        val previous = ai.settings()
+        check(!previous.hasKey)
+        val name = "离线公式测试"
+        val conversation = ai.ensureMainConversation(id, name)
+        val question = "Explain \\(a+b\\)"
+        val partial = "结果 \\(\\frac{1}{\\sqrt{x}}\\)，\\[\\begin{pmatrix}a & b"
+        val answer = partial + " \\\\ c & d\\end{pmatrix}\\]\n" +
+            "\\[\\begin{aligned}\nS &= \\sum_{i=1}^n \\alpha_i^2 \\\\\nI &= \\int_0^1 x^2\\,dx\n\\end{aligned}\\]\n" +
+            "\\(\\badCommand{z}\\) <img src=x>"
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            try {
+                ai.saveSettings("custom", "http://127.0.0.1:${server.localPort}/v1", "test", AiProviders.PROTOCOL_RESPONSES, "unused")
+                val activity = open()
+                icon("AI 问答")
+                tap(name)
+                checkNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 3000)).text = question
+                server.sendInParts(partial, answer) {
+                    awaitMath(activity, "q('.mfrac') && q('.sqrt') && !q('.mtable') && root.textContent.includes('pmatrix')")
+                    text("停止")
+                }
+                desc("复制")
+                val done = "q('.mfrac') && q('.sqrt') && document.querySelectorAll('.display .mtable').length === 2 && " +
+                    "q('msubsup') && q('munderover') && q('msup') && q('math') && !q('img') && " +
+                    "root.textContent.includes('badCommand') && document.fonts.check('16px KaTeX_Main')"
+                awaitMath(activity, done)
+                text(question)
+                assertEquals(listOf(question, answer), library.messages(conversation).map { it.content })
+                device.pressBack()
+                text("新对话")
+                tap(name)
+                awaitMath(activity, done)
+                icon("复制")
+                instrumentation.runOnMainSync {
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    assertEquals(answer, clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
+                }
+                // 首个连接已关闭，重读历史不应再连接模型。
+                server.soTimeout = 300
+                try {
+                    server.accept().use { error("Unexpected request while reopening formula history") }
+                } catch (_: SocketTimeoutException) {
+                    // 没有第二次请求。
+                }
             } finally {
                 ai.saveSettings(previous.provider, previous.baseUrl, previous.model, previous.protocol, null)
                 db.syncDb.stateSet("ai_key", "")
@@ -456,6 +844,7 @@ class InkSmoke {
         device.pressBack()
         text("新对话")
         device.pressBack()
+        assertTrue(device.wait(Until.gone(By.text("新对话")), 3000))
         assertEquals(full, page("译文第 2 页"))
     }
 
@@ -695,6 +1084,24 @@ class InkSmoke {
         }
     }
 
+    private fun audioButton(label: String, page: InkPage): UiObject2 {
+        instrumentation.waitForIdleSync()
+        val selector = if (label == "删除录音") By.desc(label) else By.text(label)
+        findFresh(selector, 5000)?.let { return it }
+        val count = db.use { InkRecordings(it).list(page).size }
+        val states = listOf("本页录音", "播放", "停止", "确认删除", "点顶部麦克风开始录音",
+            "录音删除失败", "本页录音读取失败", "${page.pane.label} · 第 ${page.index + 1} 页")
+        error("Missing $label, clips=$count, visible=${states.filter { device.hasObject(By.text(it)) }}")
+    }
+
+    private fun stopAndDeleteClip(page: InkPage) {
+        audioButton("播放", page).click()
+        audioButton("停止", page).click()
+        audioButton("播放", page)
+        audioButton("删除录音", page).click()
+        audioButton("确认删除", page).click()
+    }
+
     @Test fun media() {
         createBook()
         val page = InkPage(id, BookPane.SOURCE, "", 0)
@@ -746,16 +1153,15 @@ class InkSmoke {
             awaitStrokes(2)
             icon("更多工具")
             tap("本页录音")
-            val playback = text("播放")
-            playback.click()
-            device.waitForIdle()
-            // Compose 原位更新按钮文字，用已有节点刷新读数，避免按旧文字缓存查找。
-            assertEquals("停止", playback.text)
-            playback.click()
-            icon("删除录音")
-            tap("确认删除")
-            text("点顶部麦克风开始录音")
+            assertEquals(1, db.use { InkRecordings(it).list(page).size })
+            audioButton("原文 · 第 1 页", page)
+            stopAndDeleteClip(page)
+            val deadline = SystemClock.uptimeMillis() + 5000
+            while (db.use { InkRecordings(it).list(page).isNotEmpty() } && SystemClock.uptimeMillis() < deadline) {
+                SystemClock.sleep(80)
+            }
             assertTrue(db.use { InkRecordings(it).list(page).isEmpty() })
+            audioButton("点顶部麦克风开始录音", page)
         } finally {
             instrumentation.removeMonitor(monitor)
             file.delete()
@@ -821,17 +1227,9 @@ class InkSmoke {
             desc("录音")
             icon("更多工具")
             tap("本页录音")
-            val playback = text("播放")
+            audioButton("播放", start)
             assertEquals(3, device.findObjects(By.text("播放")).size)
-            playback.click()
-            device.waitForIdle()
-            assertEquals("停止", playback.text)
-            playback.click()
-            icon("删除录音")
-            device.waitForIdle()
-            // 多条录音的删除按钮同名，刷新无障碍缓存后再定位新出现的确认按钮。
-            if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.clearCache()
-            tap("确认删除")
+            stopAndDeleteClip(start)
             awaitClips(2)
         } finally {
             library.deleteBook(otherId)
@@ -970,6 +1368,517 @@ class InkSmoke {
         assertTrue(strokes().isEmpty() && strokes(1).isEmpty())
         draw(page(), 0.5f)
         assertEquals(0.5f, awaitStrokes(1).single().points.first().y, 0.01f)
+    }
+
+    // 只在测试应用内检查合成 PDF 的蓝色色块或定位环，断言使用实际绘制范围。
+    private fun pairedBounds(left: Rect, right: Rect, marker: Boolean = false): Pair<Rect, Rect> {
+        val bitmap = instrumentation.uiAutomation.takeScreenshot()
+        try {
+            fun find(page: Rect): Rect {
+                val bounds = Rect()
+                val line = IntArray(page.width())
+                for (y in page.top until page.bottom step 2) {
+                    bitmap.getPixels(line, 0, line.size, page.left, y, line.size, 1)
+                    line.forEachIndexed { x, pixel ->
+                        if (Color.blue(pixel) > 205 && Color.red(pixel) < 80 &&
+                            (if (marker) Color.green(pixel) in 85..150 else Color.green(pixel) < 30)) {
+                            bounds.union(x, y - page.top, x + 1, y - page.top + 1)
+                        }
+                    }
+                }
+                check(!bounds.isEmpty) { "No matching bounds on $page, marker=$marker" }
+                return bounds
+            }
+            return find(left) to find(right)
+        } finally { bitmap.recycle() }
+    }
+
+    private fun Bitmap.hasHighlight(box: Rect, y: Int): Boolean =
+        (box.left + box.width() / 9 until box.left + box.width() / 4).count { x ->
+            val c = getPixel(x, y)
+            Color.red(c) > 240 && Color.green(c) in 210..247 && Color.blue(c) in 145..205
+        } > 20
+
+    private fun mark(key: String, pane: String, page: Int, y: Double, extra: String = "") {
+        db.use { sql ->
+            sql.exec("""INSERT INTO library_items(item_id,item_type,parent_item_id,created_at,updated_at)
+                VALUES(?,'annotation',?,'t','t')""", listOf(key, id))
+            val json = """[{"x":0.1,"y":$y,"w":0.5,"h":0.04}$extra]"""
+            sql.exec("""INSERT INTO item_annotations(item_id,file_id,annotation_type,color,pane,page,rects_json,sort_y,quote_exact)
+                VALUES(?,?,'highlight','yellow',?,?,?,?,?)""", listOf(key, id, pane, page, json, y, key))
+        }
+    }
+
+    @Test fun syncedHighlights() {
+        createBook(secondPageHeight = 3000)
+        addTranslation("desktop-highlights")
+        mark("Desktop source", "source", 1, 0.24, """,{"x":0.1,"y":0.36,"w":0.4,"h":0.04}""")
+        mark("Desktop translation", "translated", 1, 0.64)
+        mark("Hidden old version", "translated", 1, 0.24)
+        mark("Deleted highlight", "source", 1, 0.64)
+        mark("Long page anchor", "source", 2, 0.78)
+        db.use { sql ->
+            sql.exec("""INSERT INTO sync_missing_refs VALUES('item_annotations','Hidden old version','translation_version_id','old')""")
+            sql.exec("UPDATE library_items SET deleted_at='t' WHERE item_id='Deleted highlight'")
+        }
+        open()
+        tap("对照")
+        val left = page(dual = true)
+        val right = page("译文第 1 页", dual = true)
+        val screen = instrumentation.uiAutomation.takeScreenshot()
+        try {
+            fun rows(box: Rect) = listOf(26, 32, 38, 66).filter { screen.hasHighlight(box, box.top + box.height() * it / 100) }
+            assertEquals(listOf(26, 38), rows(left))
+            assertEquals(listOf(66), rows(right))
+        } finally { screen.recycle() }
+        tap("译文")
+        page("译文第 1 页", dual = false)
+        icon("打开侧栏")
+        tap("高亮")
+        text("仅供查看 · 译文版本无法确认")
+        assertTrue(!device.hasObject(By.text("Deleted highlight")))
+        tap("Long page anchor")
+        text("2 / 4")
+        val longPage = page("原文第 2 页", dual = false)
+        val after = instrumentation.uiAutomation.takeScreenshot()
+        try {
+            assertTrue("Did not center the target on the tall page",
+                (longPage.centerY() - 40..longPage.centerY() + 40 step 4).any { after.hasHighlight(longPage, it) })
+        } finally { after.recycle() }
+        assertTrue(strokes(1).isEmpty())
+        assertEquals(5L, db.use { it.query("SELECT count(*) FROM item_annotations WHERE file_id=?", listOf(id)).rows.single()[0] })
+    }
+
+    @Test fun translationHighlightGuards() {
+        createBook()
+        val job = "translation-refresh"
+        addTranslation(job)
+        val path = "jobs/$job/rendered/translation.pdf"
+        val pdf = checkNotNull(library.translatedPdf(job)).copyTo(File(db.dataRoot, path))
+        val quote = "Read only on old PDF"
+        mark(quote, "translated", 1, 0.64)
+        fun setOutput(key: String) {
+            db.use { it.exec("UPDATE artifacts SET artifacts_json=? WHERE job_id=?",
+                listOf(JSONObject().put(key, path).toString(), job)) }
+        }
+        fun checkOverlay(expected: Boolean) {
+            val box = page("译文第 1 页", dual = false)
+            val screen = instrumentation.uiAutomation.takeScreenshot()
+            try {
+                assertEquals(expected, screen.hasHighlight(box, box.top + box.height() * 66 / 100))
+            } finally { screen.recycle() }
+        }
+        fun checkReadOnly(reason: String) {
+            icon("打开侧栏")
+            tap("高亮")
+            text("仅供查看 · $reason")
+            tap(quote)
+            text("阅读侧栏")
+            icon("收起侧栏")
+            checkOverlay(false)
+        }
+        setOutput("previous_output_pdf")
+        open()
+        checkReadOnly("当前打开的是上一版译文")
+        icon("返回")
+        text(title)
+        setOutput("output_pdf")
+        tap(title)
+        checkOverlay(true)
+
+        // 模拟同步按相同路径替换文件，故意保持字节数和时间相同。
+        val replacement = pdf.copyTo(File(pdf.parentFile, "replacement.pdf"))
+        check(replacement.setLastModified(pdf.lastModified()))
+        check(replacement.renameTo(pdf))
+        val lastRun = db.syncDb.stateGet("last_run")
+        val sync = SyncManager.get(context)
+        try {
+            db.syncDb.stateSet("last_run", """{"finished_at":"replacement"}""")
+            sync.refreshStatus()
+            checkReadOnly("译文文件已变化，请重新打开文档")
+            icon("返回")
+            tap(title)
+            checkOverlay(true)
+        } finally {
+            if (lastRun == null) db.use { it.exec("DELETE FROM sync_state WHERE key='last_run'") }
+            else db.syncDb.stateSet("last_run", lastRun)
+            sync.refreshStatus()
+        }
+    }
+
+    @Test fun persistentHighlights() {
+        createBook("Highlight translation", paragraphs = true)
+        val other = id
+        try {
+            createBook(paragraphs = true)
+            addTranslation("mark-translation", other)
+            fun marks() = db.use { BookHighlights(it).list(id, db.dataRoot, null) }
+            fun awaitCount(count: Int) {
+                val end = SystemClock.uptimeMillis() + 5000
+                while (marks().size != count && SystemClock.uptimeMillis() < end) SystemClock.sleep(80)
+                assertEquals(count, marks().size)
+            }
+            open()
+            tap("对照")
+            val left = page(dual = true)
+            fun press() = device.click(left.left + left.width() / 6, left.top + left.height() * 123 / 400)
+            press()
+            text("再点高亮文字打开菜单")
+            press()
+            tap("高亮")
+            awaitCount(1)
+            val first = marks().single()
+            assertTrue(first.removable && first.quote.contains("Model") && first.quote.contains("sample"))
+            assertEquals(2, first.rects.size)
+            icon("返回")
+            tap(title)
+            val reopened = page(dual = true)
+            val right = page("译文第 1 页", dual = true)
+            val screen = instrumentation.uiAutomation.takeScreenshot()
+            try {
+                for (row in listOf(123, 151)) {
+                    assertTrue(screen.hasHighlight(reopened, reopened.top + reopened.height() * row / 400))
+                    assertTrue(!screen.hasHighlight(right, right.top + right.height() * row / 400))
+                }
+                assertTrue(!screen.hasHighlight(reopened, reopened.top + reopened.height() * 138 / 400))
+            } finally { screen.recycle() }
+            tap("原文")
+            val paper = page(dual = false)
+            tap("框选提问")
+            assertTrue(device.swipe(paper.left + paper.width() / 20, paper.top + paper.height() * 7 / 10,
+                paper.centerX(), paper.top + paper.height() * 9 / 10, 24))
+            tap("高亮原文")
+            awaitCount(2)
+            val second = marks().last()
+            assertEquals(1, second.rects.size)
+            assertTrue(second.quote.contains("85") && !second.quote.contains("Model"))
+            assertTrue(second.rects.single().h < 0.1f)
+            assertTrue(library.conversations().none { it.documentId == id })
+            assertTrue(strokes().isEmpty())
+            icon("打开侧栏")
+            tap("高亮")
+            text(second.quote)
+            fun removeLast() {
+                refreshNodes()
+                val buttons = device.findObjects(By.desc("移除平板高亮"))
+                assertEquals(2, buttons.size)
+                buttons.maxBy { it.visibleBounds.top }.click()
+                text("移除原文第 1 页的高亮？")
+            }
+            removeLast()
+            tap("取消")
+            assertEquals(2, marks().size)
+            removeLast()
+            tap("移除高亮")
+            awaitCount(1)
+            assertEquals(first, marks().single())
+            assertTrue(device.wait(Until.gone(By.text(second.quote)), 3000))
+        } finally { library.deleteBook(other) }
+    }
+
+    @Test fun linkedDistantParagraphs() {
+        createBook("Long translation", secondPageHeight = 3000, paragraphs = true)
+        val other = id
+        try {
+            createBook(secondPageHeight = 3000, paragraphs = true)
+            addTranslation("long-paragraphs", other)
+            open()
+            tap("对照")
+            jump(1, 2)
+            val left = page("原文第 2 页", dual = true)
+            val right = page("译文第 2 页", dual = true)
+            val y = left.top + left.width() * 340 / 1000
+            fun select(box: Rect, at: Int, reverse: Boolean): Int {
+                device.click(box.left + box.width() / 6, at)
+                val deadline = SystemClock.uptimeMillis() + 5000
+                val prefs = context.getSharedPreferences("reader", 0)
+                var rows: Pair<Int?, Int?>
+                do {
+                    SystemClock.sleep(300)
+                    val screen = instrumentation.uiAutomation.takeScreenshot()
+                    try {
+                        // 页底限制了译文上移量，两段应同时可读，但不一定在同一条基线上。
+                        fun middle(page: Rect): Int? {
+                            val hits = (page.top until page.bottom step 6).filter { screen.hasHighlight(page, it) }
+                            return hits.getOrNull(hits.size / 2)
+                        }
+                        rows = middle(left) to middle(right)
+                        val settled = if (reverse) prefs.getFloat("$id.fraction", 0f) > 0.5f
+                            else screen.hasHighlight(left, y)
+                        if (settled && rows.first != null && rows.second != null) return rows.second!!
+                    } finally { screen.recycle() }
+                } while (SystemClock.uptimeMillis() < deadline)
+                error("Missing distant highlights, rows=$rows reverse=$reverse tap=$at")
+            }
+            val translatedY = select(left, y, reverse = false)
+            // 临时移入的译文也能二次点按，菜单打开时不能把原文滚离视窗。
+            device.click(right.left + right.width() / 6, translatedY)
+            text("复制双语")
+            assertTrue(context.getSharedPreferences("reader", 0).getFloat("$id.fraction", 0f) < 0.5f)
+            icon("关闭段落菜单")
+            // 从第三页回拉到第二页页底，重新由译文发起联动。
+            jump(2, 3)
+            val third = page("译文第 3 页", dual = true)
+            val start = third.top + 100
+            // drag 会在起点长按进入框选。这里要让阅读列表接管单指滑动。
+            assertTrue(device.swipe(third.centerX(), start, third.centerX(), start + 760, 150))
+            SystemClock.sleep(800)
+            val bottom = page("译文第 3 页", dual = true).top - 16
+            check(bottom > start + 500) { "Page two bottom is not visible: $bottom" }
+            select(right, bottom - right.width() * 360 / 1000, reverse = true)
+        } finally { library.deleteBook(other) }
+    }
+
+    @Test fun linkedParagraphs() = checkParagraphs(1)
+    @Test fun linkedSplitParagraphs() = checkParagraphs(2)
+
+    @Test fun stopAndRetryStream() {
+        val book = "Stream cancellation"
+        createBook(book)
+        withSelectionServer(autoReplies = false) { server ->
+            val cid = AiChat(db).ensureMainConversation(id, "可停止的回答")
+            fun delta(text: String) =
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"$text\"}\n\n"
+            // MockWebServer 也会限制请求体的读取速度。首块须能一次读完整个含论文提示的请求。
+            val first = delta("waiting") + ": " + " ".repeat(4096) + "\n\n"
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(first + delta("late") + "data: [DONE]\n\n")
+                .throttleBody(first.length.toLong(), 6, TimeUnit.SECONDS))
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(delta("partial") + "data: {\"type\":\"response.incomplete\"}\n\n"))
+            server.enqueue(MockResponse().setBody("""{"output_text":"retry complete"}"""))
+            open(book)
+            icon("AI 问答")
+            tap("可停止的回答")
+            fun send(question: String) {
+                val field = By.clazz("android.widget.EditText")
+                checkNotNull(findFresh(field, 3000)).text = question
+                checkNotNull(findFresh(By.clazz("android.widget.EditText").textContains(question), 3000)) {
+                    "Question not visible before send, requests=${server.requestCount}"
+                }
+                icon("发送")
+                checkNotNull(server.takeRequest(4, TimeUnit.SECONDS)) { "Request did not reach mock server" }
+            }
+            whileStreaming {
+                send("first")
+                check(findFresh(By.textContains("waiting"), 5000) != null) {
+                    "No first chunk. Requests=${server.requestCount}, stop=${device.hasObject(By.text("停止"))}, states=${library.messages(cid).map { it.status }}"
+                }
+                tap("停止")
+            }
+            desc("发送")
+            send("next")
+            tap("重试")
+            checkNotNull(findFresh(By.textContains("retry complete"), 5000))
+            val messages = library.messages(cid)
+            assertEquals(listOf("retry complete"), messages.filter { it.role == "assistant" && it.status == "complete" }.map { it.content })
+            assertEquals(1, messages.count { it.status == "failed" })
+            assertEquals("first", messages.first().content)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun paragraphActions() {
+        createBook("Action translation", paragraphs = true)
+        val other = id
+        try {
+            createBook(paragraphs = true)
+            addTranslation("actions", other)
+            withSelectionServer { server ->
+                open()
+                tap("对照")
+                jump(1, 2)
+                val left = page("原文第 2 页", dual = true)
+                val right = page("译文第 2 页", dual = true)
+                fun press(box: Rect, row: Int) {
+                    device.click(box.left + box.width() / 6, box.top + (row - 7) * box.height() / 400)
+                }
+                fun menu(reverse: Boolean = false) {
+                    press(left, 158)
+                    text("再点高亮文字打开菜单")
+                    assertTrue(!device.hasObject(By.desc("关闭段落菜单")))
+                    if (reverse) press(right, 210) else press(left, 130)
+                    desc("关闭段落菜单")
+                    text("复制双语")
+                }
+                // 段间空白只触发坐标定位，换段只切换高亮。
+                press(left, 130)
+                SystemClock.sleep(1100)
+                press(right, 170)
+                SystemClock.sleep(650)
+                assertTrue(!device.hasObject(By.desc("关闭段落菜单")))
+                press(left, 315)
+                SystemClock.sleep(600)
+                menu(true)
+                device.pressBack()
+                assertTrue(device.wait(Until.gone(By.desc("关闭段落菜单")), 2000))
+                menu()
+                tap("复制双语")
+                instrumentation.runOnMainSync {
+                    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                    val copy = clipboard?.primaryClip?.getItemAt(0)?.text.toString()
+                    assertTrue(copy.contains("Model") && copy.contains("control") && copy.contains("模型") && copy.contains("对照组"))
+                    assertTrue(!copy.contains("85"))
+                }
+                menu(true)
+                tap("收藏")
+                text("收藏第 2 页的选段")
+                tap("收藏")
+                SystemClock.sleep(450)
+                val saved = library.favorites(id).single()
+                assertEquals(1, saved.pageIdx)
+                assertEquals(BookPane.TRANSLATED, saved.pane)
+                assertTrue(saved.quoteText.contains("模型") && saved.quoteText.contains("对照组") && !saved.quoteText.contains("85"))
+                menu()
+                tap("笔记")
+                text("第 2 页笔记")
+                device.findObjects(By.clazz("android.widget.EditText")).maxBy { it.visibleBounds.top }.text = "Follow up"
+                tap("保存笔记")
+                SystemClock.sleep(450)
+                val note = library.favorites(id).single { it.note == "Follow up" }
+                assertEquals(BookPane.SOURCE, note.pane)
+                assertTrue(note.quoteText.contains("Model") && note.quoteText.contains("control"))
+                menu(true)
+                tap("询问 AI")
+                text("询问 AI · 译文第 2 页")
+                tap("解释选段")
+                assertEquals(0, server.requestCount)
+                tap("发送文字")
+                val content = server.nextBody().getJSONArray("input").getJSONObject(0).getJSONArray("content")
+                assertEquals(1, content.length())
+                val question = content.getJSONObject(0).getString("text")
+                assertTrue(question.contains("译文第 2 页") && question.contains("对照组") && !question.contains("85"))
+                text("Selection answer 1")
+                assertTrue(strokes(1).isEmpty() && strokes(1, "actions").isEmpty())
+            }
+        } finally { library.deleteBook(other) }
+    }
+
+    private fun checkParagraphs(number: Int) {
+        createBook("Other language", paragraphs = true)
+        val other = id
+        try {
+            createBook(paragraphs = true)
+            addTranslation("paragraph-pair", other)
+            open()
+            tap("对照")
+            text("点按段落对照")
+            if (number == 2) jump(1, 2)
+            val left = page("原文第 $number 页", dual = true)
+            val right = page("译文第 $number 页", dual = true)
+            // 170 落在两段之间，不能被整块涂黄。
+            val rightRows = if (number == 2) listOf(130, 170, 210, 330) else listOf(130, 230, 330)
+            fun y(box: Rect, baseline: Int) = box.top + (baseline - 7) * box.height() / 400
+            fun select(box: Rect, baseline: Int, expectedLeft: List<Int>, expectedRight: List<Int>) {
+                device.click(box.left + box.width() / 6, y(box, baseline))
+                val until = SystemClock.uptimeMillis() + 5000
+                var hit: List<Int>
+                do {
+                    SystemClock.sleep(300)
+                    val screen = instrumentation.uiAutomation.takeScreenshot()
+                    try {
+                        fun yellow(box: Rect, row: Int) = screen.hasHighlight(box, y(box, row))
+                        hit = listOf(130, 158, 315).filter { yellow(left, it) } +
+                            rightRows.filter { yellow(right, it) }.map { -it }
+                    } finally { screen.recycle() }
+                    if (hit == expectedLeft + expectedRight.map { -it }) return
+                } while (SystemClock.uptimeMillis() < until)
+                error("Wrong highlighted baselines $hit for $baseline")
+            }
+            val expected = if (number == 2) listOf(130, 210) else listOf(230)
+            select(left, 158, listOf(130, 158), expected)
+            select(right, 330, listOf(315), listOf(330))
+            if (number == 2) {
+                select(right, 130, listOf(130, 158), expected)
+                select(left, 315, listOf(315), listOf(330))
+                select(right, 210, listOf(130, 158), expected)
+            }
+            assertTrue(strokes(number - 1).isEmpty() && strokes(number - 1, "paragraph-pair").isEmpty())
+        } finally { library.deleteBook(other) }
+    }
+
+    @Test fun linkedReading() {
+        createBook(selectionSample = true)
+        addTranslation("paired-reading")
+        open()
+        tap("对照")
+        text("点按段落对照")
+        val left = page(dual = true)
+        val right = page("译文第 1 页", dual = true)
+        fun doubleTap(box: Rect) {
+            repeat(2) { device.click(box.centerX(), box.centerY()); SystemClock.sleep(85) }
+            SystemClock.sleep(400)
+        }
+        fun verify(width: Float): Rect {
+            val (a, b) = pairedBounds(left, right)
+            assertEquals(a.centerX().toFloat(), b.centerX().toFloat(), 2f)
+            assertEquals(a.centerY().toFloat(), b.centerY().toFloat(), 3f)
+            for (area in listOf(a, b)) assertEquals(width, area.width().toFloat(), 6f)
+            return a
+        }
+        doubleTap(left)
+        val zoomed = verify(left.width() * 0.2f)
+        assertTrue(device.swipe(right.centerX(), right.centerY(), right.centerX() + 160, right.centerY() + 75, 32))
+        SystemClock.sleep(450)
+        val moved = verify(left.width() * 0.2f)
+        assertTrue(moved.centerX() > zoomed.centerX() + 80 && moved.centerY() > zoomed.centerY() + 30)
+        device.click(right.centerX() - 100, right.centerY() - 60)
+        SystemClock.sleep(650)
+        val (a, b) = pairedBounds(left, right, marker = true)
+        for (mark in listOf(a, b)) {
+            assertEquals(left.width() / 2f - 100, mark.centerX().toFloat(), 3f)
+            assertEquals(left.height() / 2f - 60, mark.centerY().toFloat(), 3f)
+        }
+        doubleTap(right)
+        verify(left.width() * 0.1f)
+        write()
+        val inkLeft = page(dual = true)
+        val inkRight = page("译文第 1 页", dual = true)
+        pinch(inkLeft)
+        val (source, translation) = pairedBounds(inkLeft, inkRight)
+        assertTrue(source.width() > inkLeft.width() * 0.16f)
+        assertEquals(source.width().toFloat(), translation.width().toFloat(), 3f)
+        assertTrue(strokes().isEmpty() && strokes(job = "paired-reading").isEmpty())
+    }
+
+    @Test fun linkedUnequalHeights() {
+        createBook("Short counterpart", count = 2)
+        val short = id
+        try {
+            createBook(secondPageHeight = 2600)
+            addTranslation("short-translation", short)
+            open()
+            tap("对照")
+            jump(1, 2)
+            val left = page("原文第 2 页", dual = true)
+            val right = page("译文第 2 页", dual = true)
+            assertTrue(left.height() > 2 * right.height())
+            // 短页靠下的点在长页上原本不可见，自动带回后两栏都要看到定位环。
+            device.click(right.centerX(), right.top + right.height() * 85 / 100)
+            SystemClock.sleep(1150)
+            val moved = page("译文第 2 页", dual = true)
+            val tall = page("原文第 2 页", dual = true)
+            val (a, b) = pairedBounds(tall, moved, marker = true)
+            assertEquals(tall.width() / 2f, a.centerX().toFloat(), 3f)
+            assertEquals(moved.width() / 2f, b.centerX().toFloat(), 3f)
+            val fraction = context.getSharedPreferences("reader", 0).getFloat("$id.fraction", 0f)
+            assertTrue("expected lower part of tall sheet, got $fraction", fraction in 0.55f..0.8f)
+            icon("AI 问答")
+            text("新对话")
+            page("原文第 2 页", dual = true)
+            page("译文第 2 页", dual = true)
+            assertEquals(fraction, context.getSharedPreferences("reader", 0).getFloat("$id.fraction", 0f), 0.003f)
+            device.pressBack()
+            assertTrue(device.wait(Until.gone(By.text("新对话")), 3000))
+            page("译文第 2 页", dual = true)
+            page("原文第 2 页", dual = true)
+            assertEquals(fraction, context.getSharedPreferences("reader", 0).getFloat("$id.fraction", 0f), 0.003f)
+            jump(2, 3)
+            page("原文第 3 页", dual = true)
+            text("本页无对照")
+            text("译文共 2 页，本页无对应内容")
+            assertTrue(!device.hasObject(By.desc("译文第 3 页")))
+        } finally { library.deleteBook(short) }
     }
 
     @Test fun twoFingerAcrossColumns() {

@@ -14,6 +14,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -100,6 +101,7 @@ internal fun InkHeader(
 internal fun InkToolbar(
     ink: ReaderInk, sheet: ReaderInk.InkSheet?, media: InkMedia, toast: (String) -> Unit,
     onSearch: () -> Unit, onBookmark: () -> Unit, onChat: () -> Unit, onJump: () -> Unit,
+    onSelection: (PdfSelection) -> Unit,
     modes: @Composable () -> Unit,
 ) {
     val tools = ink.tools
@@ -134,13 +136,19 @@ internal fun InkToolbar(
         if (ink.photo != null || selected != null) {
             Surface(Modifier.align(Alignment.TopCenter).padding(end = 58.dp), shape = CircleShape,
                 shadowElevation = 4.dp, color = Color.White) {
-                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     val n = selected?.strokes?.size ?: 0
                     Text(when {
                         ink.photo != null -> "轻点纸面放置图片"
-                        n == 0 -> "请完整框住笔迹或图片"
+                        n == 0 -> "已框选页面区域"
                         else -> "已选 $n 项"
                     }, color = InkText, fontSize = 13.sp)
+                    if (selected != null && !selected.rect.isEmpty) {
+                        TextButton(onClick = {
+                            val page = selected.page.page
+                            onSelection(PdfSelection(page.pane, page.index, selected.rect))
+                        }) { Text("询问 AI", color = InkBlue) }
+                    }
                     if (selected != null && n > 0) {
                         InkIcon(RetainIcons.Trash, "删除所选", tint = InkRed) {
                             selected.page.commit(InkEdit(selected.strokes, erase = true))

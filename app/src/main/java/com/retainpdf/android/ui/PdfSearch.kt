@@ -13,14 +13,29 @@ import java.io.StringWriter
 internal data class PdfSearchHit(val pane: BookPane, val page: Int, val snippet: String)
 
 private val spaces = Regex("\\s+")
+private val cjkWrap = Regex("""(?<=[\u3400-\u9fff，。！？、；：])[ \t]*\r?\n[ \t]*(?=[\u3400-\u9fff])""")
+private val wordWrap = Regex("""(?<=[a-zA-Z])[-\u00ad][ \t]*\r?\n[ \t]*(?=[a-zA-Z])""")
+private val singleBreak = Regex("""(?<!\n)\n(?!\n)""")
+
+internal fun String.joinPdfLines(): String = replace(cjkWrap, "").replace(wordWrap) {
+    if (it.value.startsWith('-')) "-" else ""
+}.replace(singleBreak, " ")
 
 internal fun matchingSnippet(text: String, query: String): String? {
-    val line = text.replace(spaces, " ").trim()
     val needle = query.replace(spaces, " ").trim()
     if (needle.length < 2) return null
-    val at = line.indexOf(needle, ignoreCase = true)
-    if (at < 0) return null
-    return line.substring((at - 48).coerceAtLeast(0), (at + needle.length + 96).coerceAtMost(line.length))
+    fun match(value: String): String? {
+        val line = value.replace(spaces, " ").trim()
+        val at = line.indexOf(needle, ignoreCase = true)
+        if (at < 0) return null
+        return line.substring((at - 48).coerceAtLeast(0), (at + needle.length + 96).coerceAtMost(line.length))
+    }
+    match(text)?.let { return it }
+    if ('\n' !in text) return null
+    val joined = text.joinPdfLines()
+    if (joined != text) match(joined)?.let { return it }
+    if (!wordWrap.containsMatchIn(text)) return null
+    return match(text.replace(wordWrap, "").replace(cjkWrap, ""))
 }
 
 /** 每个文件只遍历一次页树，按页释放提取的文本，换词或收起侧栏后停止。 */

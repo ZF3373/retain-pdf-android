@@ -47,6 +47,8 @@ internal data class MdSpan(
     val code: Boolean = false,
     val strike: Boolean = false,
     val link: String? = null,
+    val math: String? = null,
+    val display: Boolean = false,
 )
 
 internal data class MdListItem(
@@ -69,7 +71,7 @@ internal sealed interface MdBlock {
 internal fun parseMarkdownBlocks(text: String): List<MdBlock> {
     val source = text.replace("\r\n", "\n").replace("\r", "\n")
         .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-    return BlockParser(source.split('\n')).parse()
+    return BlockParser(joinDisplayLines(source.split('\n'))).parse()
 }
 
 private class BlockParser(private val lines: List<String>) {
@@ -126,18 +128,25 @@ private class BlockParser(private val lines: List<String>) {
         return blocks
     }
 
-    private fun parseFence(): MdBlock.Code? {
+    private fun parseFence(): MdBlock? {
         val trimmed = lines[i].trim()
         if (!trimmed.startsWith("```") && !trimmed.startsWith("~~~")) return null
         val mark = trimmed.take(3)
         val language = trimmed.drop(3).trim().split(' ', '\t').firstOrNull()?.takeIf { it.isNotEmpty() }
         val body = mutableListOf<String>()
+        val start = i
         i++
         while (i < lines.size && !lines[i].trim().startsWith(mark)) {
             body += lines[i]
             i++
         }
-        if (i < lines.size) i++
+        val closed = i < lines.size
+        if (closed) i++
+        if (language?.lowercase() in setOf("latex", "tex", "math")) {
+            val raw = lines.subList(start, i).joinToString("\n")
+            val span = if (closed) mathFence(body.joinToString("\n"), raw) else MdSpan(raw, code = true)
+            return MdBlock.Paragraph(listOf(listOf(span)))
+        }
         return MdBlock.Code(language, body)
     }
 
@@ -269,7 +278,18 @@ private fun splitTableRow(line: String): List<String> {
     val cells = mutableListOf<String>()
     val current = StringBuilder()
     var escaped = false
-    for (ch in row) {
+    var pos = 0
+    while (pos < row.length) {
+        val ch = row[pos]
+        if (!escaped && (ch == '\\' || ch == '$')) {
+            val math = mathSpanAt(row, pos)
+            if (math?.math != null) {
+                current.append(math.text)
+                pos += math.text.length
+                continue
+            }
+        }
+        pos++
         when {
             escaped -> {
                 current.append(ch)
@@ -319,10 +339,11 @@ private class InlineParser(private val src: String) {
         i = 0
         while (i < src.length) {
             when {
-                src[i] == '\\' && i + 1 < src.length -> {
+                src[i] == '\\' && i + 1 < src.length && src[i + 1] in "\\*_~#!|>$" -> {
                     buf.append(src[i + 1])
                     i += 2
                 }
+                (src[i] == '\\' || src[i] == '$') && tryMath() -> Unit
                 src[i] == '`' -> {
                     val close = src.indexOf('`', i + 1)
                     if (close > i) {
@@ -361,6 +382,16 @@ private class InlineParser(private val src: String) {
         return out
     }
 
+    private fun tryMath(): Boolean {
+        val span = mathSpanAt(src, i) ?: return false
+        if (span.math == null) buf.append(span.text) else {
+            flush()
+            out += span
+        }
+        i += span.text.length
+        return true
+    }
+
     private fun flush() {
         if (buf.isNotEmpty()) {
             out += MdSpan(buf.toString())
@@ -386,7 +417,13 @@ private class InlineParser(private val src: String) {
             return
         }
         flush()
-        out += factory(body)
+        val styled = factory(body)
+        if (body.contains('$') || body.contains("\\(") || body.contains("\\[")) {
+            out += InlineParser(body).parse().map { span ->
+                span.copy(bold = span.bold || styled.bold, italic = span.italic || styled.italic,
+                    strike = span.strike || styled.strike)
+            }
+        } else out += styled
         i = close + len
     }
 
@@ -447,7 +484,15 @@ internal fun MarkdownText(text: String, color: Color, modifier: Modifier = Modif
 @Composable
 private fun MarkdownBlock(block: MdBlock, color: Color, skin: RetainColors, style: TextStyle) {
     when (block) {
-        is MdBlock.Paragraph -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        is MdBlock.Paragraph -> if (block.lines.any { line -> line.any { it.math != null } }) {
+            // 同一段的行内公式、独立公式和正文共用排版器，流式更新只替换内容。
+            MarkdownLine(buildList {
+                block.lines.forEachIndexed { index, line ->
+                    if (index > 0) add(MdSpan("\n"))
+                    addAll(line)
+                }
+            }, color, style)
+        } else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             block.lines.forEach { line -> MarkdownLine(line, color, style) }
         }
         is MdBlock.Heading -> MarkdownLine(
@@ -510,18 +555,22 @@ private fun MarkdownTable(block: MdBlock.Table, color: Color, skin: RetainColors
     Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
         Row(Modifier.background(skin.bg, RoundedCornerShape(6.dp)).padding(vertical = 4.dp, horizontal = 6.dp)) {
             block.header.forEachIndexed { index, cell ->
-                MarkdownLine(cell, color, style.copy(fontWeight = FontWeight.SemiBold, fontSize = 12.sp), Modifier.weight(1f), block.align.getOrElse(index) { 0 })
+                MarkdownLine(cell, color, style.copy(fontWeight = FontWeight.SemiBold, fontSize = 12.sp), tableCell(cell), block.align.getOrElse(index) { 0 })
             }
         }
         block.rows.forEach { row ->
             Row(Modifier.padding(vertical = 3.dp, horizontal = 6.dp)) {
                 row.forEachIndexed { index, cell ->
-                    MarkdownLine(cell, color, style.copy(fontSize = 12.sp), Modifier.weight(1f), block.align.getOrElse(index) { 0 })
+                    MarkdownLine(cell, color, style.copy(fontSize = 12.sp), tableCell(cell), block.align.getOrElse(index) { 0 })
                 }
             }
         }
     }
 }
+
+// 表格可横向滑动。为其中的公式提供有限的测量宽度。
+private fun androidx.compose.foundation.layout.RowScope.tableCell(cell: List<MdSpan>) =
+    if (cell.any { it.math != null }) Modifier.widthIn(max = 240.dp) else Modifier.weight(1f)
 
 @Composable
 private fun MarkdownLine(
@@ -533,6 +582,13 @@ private fun MarkdownLine(
 ) {
     val skin = LocalRetainColors.current
     val uri = LocalUriHandler.current
+    if (spans.any { it.math != null }) {
+        var fallback by remember { mutableStateOf(false) }
+        if (!fallback) {
+            MathText(spans, color, style, modifier, align, onFailure = { fallback = true })
+            return
+        }
+    }
     val annotated = remember(spans, color, skin) { markdownAnnotated(spans, color, skin) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(

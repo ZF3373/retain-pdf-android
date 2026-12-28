@@ -1,13 +1,22 @@
 package com.retainpdf.android.ui
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.StructStat
 import android.view.ViewConfiguration
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
@@ -25,6 +34,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -32,35 +42,44 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.retainpdf.android.data.BookHighlight
 import com.retainpdf.android.data.BookPane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,12 +93,14 @@ internal data class RenderedPage(val bitmap: Bitmap, val widthPt: Int)
 /** 单个渲染器只能同时打开一页。文件的打开、渲染和关闭都在 IO 线程完成。 */
 internal class PdfDocumentHolder(val file: File) : AutoCloseable {
     private val descriptor: ParcelFileDescriptor
+    private val openedFile: StructStat?
     private val renderer: PdfRenderer
     val pageCount: Int
     val aspectRatio: Float
 
     init {
         descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        openedFile = try { Os.fstat(descriptor.fileDescriptor) } catch (_: ErrnoException) { null }
         renderer = try {
             PdfRenderer(descriptor)
         } catch (e: Exception) {
@@ -100,6 +121,14 @@ internal class PdfDocumentHolder(val file: File) : AutoCloseable {
         }
     }
 
+    // 同步用临时文件替换同名 PDF，渲染器仍持有原文件。无法核实时只保留列表摘录。
+    fun matchesDiskFile(): Boolean {
+        val opened = openedFile ?: return false
+        val disk = try { Os.stat(file.absolutePath) } catch (_: ErrnoException) { return false }
+        return opened.st_dev == disk.st_dev && opened.st_ino == disk.st_ino &&
+            opened.st_size == disk.st_size && opened.st_mtime == disk.st_mtime
+    }
+
     suspend fun render(pageIndex: Int, widthPx: Int): RenderedPage = withContext(Dispatchers.IO) {
         synchronized(renderer) {
             ensureActive()
@@ -109,6 +138,25 @@ internal class PdfDocumentHolder(val file: File) : AutoCloseable {
                 bitmap.eraseColor(android.graphics.Color.WHITE)
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 RenderedPage(bitmap, page.width)
+            }
+        }
+    }
+
+    suspend fun renderSelection(selection: PdfSelection): Bitmap = withContext(Dispatchers.IO) {
+        synchronized(renderer) {
+            ensureActive()
+            renderer.openPage(selection.page).use { page ->
+                val area = selection.rect.pageBounds(page.width.toFloat(), page.height.toFloat())
+                val size = regionSize(area.width, area.height)
+                val matrix = Matrix().apply {
+                    setRectToRect(RectF(area.left, area.top, area.right, area.bottom),
+                        RectF(0f, 0f, size.width.toFloat(), size.height.toFloat()), Matrix.ScaleToFit.FILL)
+                }
+                // 直接从 PDF 渲染，不包含屏幕上的笔迹、插图和其它窗口。
+                val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(android.graphics.Color.WHITE)
+                page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
             }
         }
     }
@@ -228,19 +276,59 @@ private fun Modifier.inkNavigation(
     }
 }
 
-/** 按页配对共用滚动容器，较短的一栏留空，任意一边都能连续拖动。 */
+private fun Modifier.followPage(state: LazyListState, page: Int, alignment: Float): Modifier {
+    return layout { measurable, constraints ->
+        val child = measurable.measure(constraints)
+        layout(child.width, child.height) {
+            val info = state.layoutInfo
+            val row = info.visibleItemsInfo.firstOrNull { it.index == page }
+            val top = if (row == null) 0 else pairedPageTop(
+                child.height, row.size, info.viewportStartOffset - row.offset, info.viewportEndOffset - row.offset, alignment,
+            )
+            child.placeRelative(0, top)
+        }
+    }
+}
+
+/** 点到短页边缘时，长页的对应位置可能在视窗外，此时把两处一起带回视窗。 */
+private suspend fun LazyListState.revealPair(page: Int, viewport: PageViewport, tap: PageViewport.Tap, pair: ParagraphPair?) {
+    val info = layoutInfo
+    val row = info.visibleItemsInfo.firstOrNull { it.index == page } ?: return
+    if (pair != null) viewport.reveal(pair, info.viewportSize.height.toFloat() / row.size)
+    fun position(pane: BookPane, y: Float?) = row.offset +
+        (viewport.screenY(y ?: tap.point.y) + viewport.alignment(pane)) * row.size
+    val first = minOf(position(BookPane.SOURCE, pair?.source?.box?.top),
+        position(BookPane.TRANSLATED, pair?.translated?.box?.top))
+    val last = maxOf(position(BookPane.SOURCE, pair?.source?.box?.bottom),
+        position(BookPane.TRANSLATED, pair?.translated?.box?.bottom))
+    val margin = info.viewportSize.height * 0.04f
+    if (first < info.viewportStartOffset + margin || last > info.viewportEndOffset - margin) {
+        val target = (first + last) / 2f
+        animateScrollBy(target - (info.viewportStartOffset + info.viewportEndOffset) / 2f)
+    }
+}
+
+/** 同一行的两份 PDF 共用一个视口，笔迹及选区仍归各自文件和页码。 */
 @Composable
 internal fun PdfPages(
     source: PdfDocumentHolder?,
     translated: PdfDocumentHolder?,
     state: LazyListState,
     ink: ReaderInk,
+    highlights: ReaderHighlights?,
+    highlightJump: Int,
+    selecting: Boolean,
+    onSelection: (PdfSelection) -> Unit,
+    onParagraph: (ParagraphTarget, ParagraphAction) -> Unit,
     modifier: Modifier = Modifier,
     onPageReady: ((BookPane, Int) -> Unit)? = null,
 ) {
     val total = maxOf(source?.pageCount ?: 0, translated?.pageCount ?: 0)
     val skin = LocalRetainColors.current
-    BoxWithConstraints(modifier.background(if (ink.enabled) InkCanvasColor else skin.bg)) {
+    var focused by remember(source, translated, state) { mutableStateOf<PageViewport?>(null) }
+    var container by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    BoxWithConstraints(modifier.onGloballyPositioned { container = it }
+        .background(if (ink.enabled) InkCanvasColor else skin.bg)) {
         val viewportHeight = maxHeight
         val gap = 8.dp
         val columns = if (source != null && translated != null) 2 else 1
@@ -249,27 +337,86 @@ internal fun PdfPages(
         LazyColumn(
             modifier = Modifier.fillMaxSize().inkNavigation(ink, state, fling, ViewConfiguration.get(LocalContext.current)),
             flingBehavior = fling,
+            userScrollEnabled = !selecting,
             state = state,
             contentPadding = PaddingValues(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             items(total) { page ->
-                // 最后一页即使比视窗短，也能滚动到顶并成为当前页。
+                val viewport = remember(source, translated, page, highlightJump) { PageViewport() }
+                DisposableEffect(viewport) {
+                    onDispose { if (focused === viewport) focused = null }
+                }
+                val link = state.takeIf { page < (source?.pageCount ?: 0) && page < (translated?.pageCount ?: 0) }
+                var paragraphs by remember(viewport) { mutableStateOf<ParagraphMap?>(null) }
+                LaunchedEffect(viewport.tap, selecting, ink.enabled, link) {
+                    val tap = viewport.tap ?: return@LaunchedEffect
+                    if (selecting || ink.enabled || link == null || source == null || translated == null) {
+                        viewport.clearFocus()
+                        return@LaunchedEffect
+                    }
+                    if (focused !== viewport) focused?.clearFocus()
+                    focused = viewport
+                    val map = paragraphs ?: try {
+                        paragraphMap(source.file, translated.file, page).also { paragraphs = it }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) { null }
+                    if (viewport.tap !== tap) return@LaunchedEffect
+                    if (state.isScrollInProgress) {
+                        viewport.clearFocus()
+                        return@LaunchedEffect
+                    }
+                    val pair = map?.at(tap.pane, tap.point)
+                    try {
+                        link.revealPair(page, viewport, tap, pair)
+                        delay(if (pair == null) 3500L else 7000L)
+                    } finally {
+                        if (viewport.tap === tap && viewport.menu == null) viewport.clearFocus()
+                    }
+                }
+                val left = viewport.alignment(BookPane.SOURCE)
+                val right = viewport.alignment(BookPane.TRANSLATED)
+                // 临时移动的页面不能覆盖相邻行。最后一页即使比视窗短，也能滚动到顶。
+                val clip = if (left != 0f || right != 0f) Modifier.clipToBounds() else Modifier
                 Row(
-                    Modifier.fillMaxWidth().then(
+                    Modifier.fillMaxWidth().then(clip).then(
                         if (page == total - 1) Modifier.heightIn(min = (viewportHeight - gap * 2).coerceAtLeast(0.dp))
                         else Modifier,
                     ),
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
+                    val column = Modifier.weight(1f)
+                    fun slot(holder: PdfDocumentHolder, alignment: Float) = when {
+                        link != null || page >= holder.pageCount -> column.followPage(state, page, alignment)
+                        else -> column
+                    }
                     if (source != null) {
-                        PdfPage(source, BookPane.SOURCE, page, width, ink, Modifier.weight(1f), onPageReady)
+                        PdfPage(source, BookPane.SOURCE, page, width, ink, slot(source, left), onPageReady,
+                            selecting, onSelection, viewport, link, highlights)
                     }
                     if (translated != null) {
-                        PdfPage(translated, BookPane.TRANSLATED, page, width, ink, Modifier.weight(1f), onPageReady)
+                        PdfPage(translated, BookPane.TRANSLATED, page, width, ink, slot(translated, right), onPageReady,
+                            selecting, onSelection, viewport, link, highlights)
                     }
                 }
             }
+        }
+        val viewport = focused
+        val menu = viewport?.menu
+        if (menu == null && viewport?.highlight != null && !selecting && !ink.enabled) {
+            Text("再点高亮文字打开菜单", color = skin.ink,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp)
+                    .background(skin.paper.copy(alpha = 0.95f), CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 6.dp))
+        }
+        if (viewport != null && menu != null && !selecting && !ink.enabled) {
+            ParagraphMenu(menu, container?.localToRoot(Offset.Zero) ?: Offset.Zero,
+                onDismiss = viewport::clearFocus,
+                onAction = { target, action ->
+                    viewport.clearFocus()
+                    onParagraph(target, action)
+                })
         }
     }
 }
@@ -278,16 +425,19 @@ internal fun PdfPages(
 private fun PdfPage(
     holder: PdfDocumentHolder, pane: BookPane, page: Int, width: Int, ink: ReaderInk, modifier: Modifier,
     onPageReady: ((BookPane, Int) -> Unit)?,
+    selecting: Boolean, onSelection: (PdfSelection) -> Unit,
+    viewport: PageViewport, link: LazyListState?, highlights: ReaderHighlights?,
 ) {
     val skin = LocalRetainColors.current
     val label = pane.label
     if (page >= holder.pageCount) {
         Box(modifier.padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("${label}共 ${holder.pageCount} 页", color = skin.muted)
+            Text("${label}共 ${holder.pageCount} 页，本页无对应内容", color = skin.muted)
         }
         return
     }
-    var bitmap by remember(holder, page, width) { mutableStateOf<RenderedPage?>(null) }
+    // 栏宽改变时继续展示当前页，避免在新位图就绪前按首页比例把长页压扁并跳到后续页。
+    var bitmap by remember(holder, page) { mutableStateOf<RenderedPage?>(null) }
     var failed by remember(holder, page, width) { mutableStateOf(false) }
     LaunchedEffect(holder, page, width) {
         try {
@@ -312,7 +462,8 @@ private fun PdfPage(
             image == null -> CircularProgressIndicator(color = skin.accent)
             else -> {
                 val sheet = remember(ink, pane, page) { ink.sheet(pane, page) }
-                ZoomablePage(image, "${label}第 ${page + 1} 页", ink, sheet)
+                ZoomablePage(image, "${label}第 ${page + 1} 页", ink, sheet, selecting, onSelection, viewport, link,
+                    highlights?.page(pane, page).orEmpty())
             }
         }
     }
@@ -320,43 +471,113 @@ private fun PdfPage(
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun ZoomablePage(image: RenderedPage, description: String, ink: ReaderInk, sheet: ReaderInk.InkSheet) {
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    fun transformPage(zoom: Float, pan: Offset): Float {
-        scale = (scale * zoom).coerceIn(1f, 5f)
-        val limitX = size.width * (scale - 1f) / 2
-        val limitY = size.height * (scale - 1f) / 2
-        // 缩小时页面自身回到边界的位移不应带动列表。
-        val startY = offset.y.coerceIn(-limitY, limitY)
-        offset = Offset(
-            (offset.x + pan.x).coerceIn(-limitX, limitX),
-            (startY + pan.y).coerceIn(-limitY, limitY),
-        )
-        return pan.y - (offset.y - startY)
+private fun ZoomablePage(
+    image: RenderedPage, description: String, ink: ReaderInk, sheet: ReaderInk.InkSheet,
+    selecting: Boolean, onSelection: (PdfSelection) -> Unit,
+    viewport: PageViewport, link: LazyListState?, highlights: List<BookHighlight>,
+) {
+    var pageSize by remember { mutableStateOf(IntSize.Zero) }
+    var pageLayout by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val scale = viewport.scale
+    fun transformPage(zoom: Float, pan: Offset): Float = viewport.transform(zoom, pan, pageSize)
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        val remainder = transformPage(zoom, pan)
+        if (link != null && zoom == 1f && abs(remainder) > 0.01f) link.dispatchRawDelta(-remainder)
     }
-    val transform = rememberTransformableState { zoom, pan, _ -> transformPage(zoom, pan) }
     // 笔迹和 PDF 共用图层，Compose 会将触点逆变换到同一页内坐标系。
     Box(
         modifier = Modifier.fillMaxSize()
-            .onSizeChanged { size = it }
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = {
-                    scale = if (scale > 1f) 1f else 2f
-                    offset = Offset.Zero
-                })
+            .onSizeChanged { pageSize = it }
+            .onGloballyPositioned { pageLayout = it }
+            .pointerInput(viewport, link, selecting, ink.enabled) {
+                if (selecting) return@pointerInput
+                fun relative(at: Offset) = Offset(at.x / size.width, at.y / size.height)
+                detectTapGestures(
+                    onDoubleTap = { viewport.toggleZoom(if (link != null) relative(it) else Offset(0.5f, 0.5f)) },
+                    onTap = if (link == null || ink.enabled) null else { at ->
+                        val anchor = pageLayout?.takeIf { it.isAttached }?.localToRoot(at) ?: at
+                        viewport.press(sheet.page.pane, sheet.page.index, viewport.pagePoint(relative(at)), anchor)
+                    },
+                )
             }
-            .transformable(state = transform, canPan = { scale > 1f })
+            .transformable(state = transform, canPan = { scale > 1f }, enabled = !selecting)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
+                translationX = viewport.shift.x * size.width
+                translationY = viewport.shift.y * size.height
             },
     ) {
         Image(image.bitmap.asImageBitmap(), description, Modifier.fillMaxSize())
+        HighlightOverlay(highlights)
+        if (link != null && !ink.enabled && !selecting) viewport.tap?.let { tap ->
+            val paragraph = viewport.highlight?.get(sheet.page.pane)
+            Canvas(Modifier.fillMaxSize()) {
+                val unit = 1.dp.toPx() / scale
+                if (paragraph != null) {
+                    for (line in paragraph.lines) {
+                        val rect = line.box.pageBounds(size.width, size.height)
+                        val band = Rect(rect.left - unit * 2, rect.top - rect.height * 0.16f,
+                            rect.right + unit * 2, rect.bottom + rect.height * 0.22f)
+                        drawRoundRect(Color(0x65FFCC33), band.topLeft, band.size,
+                            androidx.compose.ui.geometry.CornerRadius(unit * 2))
+                    }
+                    return@Canvas
+                }
+                val point = tap.point
+                val center = Offset(point.x * size.width, point.y * size.height)
+                drawLine(InkBlue.copy(alpha = 0.14f), Offset(0f, center.y), Offset(size.width, center.y), 18 * unit)
+                drawCircle(InkBlue, 10 * unit, center, style = Stroke(1.6f * unit))
+            }
+        }
         if (ink.enabled) Box(Modifier.fillMaxSize().background(Color(0x0EFFCE72)))
         InkOverlay(ink, sheet, image.widthPt, scale, ::transformPage)
+        if (!ink.enabled) SelectionOverlay(selecting, scale) { rect ->
+            onSelection(PdfSelection(sheet.page.pane, sheet.page.index, rect))
+        }
+    }
+}
+
+@Composable
+private fun SelectionOverlay(selecting: Boolean, scale: Float, onSelect: (Rect) -> Unit) {
+    var draft by remember { mutableStateOf<Rect?>(null) }
+    val submit by rememberUpdatedState(onSelect)
+    val zoom by rememberUpdatedState(scale)
+    val feedback = LocalHapticFeedback.current
+    Canvas(Modifier.fillMaxSize().pointerInput(selecting) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            // 阅读时在长按成立前不消费事件，让列表滚动、双击和捏合照常工作。
+            if (selecting) down.consume()
+            else {
+                if (awaitLongPressOrCancellation(down.id) == null) return@awaitEachGesture
+                feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            val origin = down.position
+            val minSize = 6.dp.toPx() / zoom
+            draft = selectionBounds(origin, origin, size)
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed) break
+                    change.consume()
+                    val rect = selectionBounds(origin, change.position, size)
+                    draft = rect
+                    if (!change.pressed) {
+                        if (rect.width * size.width >= minSize && rect.height * size.height >= minSize) submit(rect)
+                        break
+                    }
+                }
+            } finally {
+                draft = null
+            }
+        }
+    }) {
+        draft?.let {
+            selectionBox(it, scale)
+            val bounds = it.pageBounds(size.width, size.height)
+            drawCircle(InkBlue, 3.dp.toPx() / scale, bounds.topLeft)
+            drawCircle(InkBlue, 3.dp.toPx() / scale, bounds.bottomRight)
+        }
     }
 }

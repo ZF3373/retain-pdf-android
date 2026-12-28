@@ -55,6 +55,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.retainpdf.android.data.ConversationRow
+import com.retainpdf.android.data.IMAGE_QUESTION_PREFIX
 import com.retainpdf.android.data.MessageRow
 
 /**
@@ -269,8 +270,9 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
                 val retryQuestion = if (message.status == "failed") {
                     messages.take(index).lastOrNull { it.role == "user" }?.content
                 } else null
+                val needsImage = retryQuestion?.startsWith(IMAGE_QUESTION_PREFIX) == true
                 ChatBubble(
-                    message,
+                    if (needsImage) message.copy(error = "${message.error.orEmpty()}\n截图未保存，请重新框选提问。") else message,
                     onCopy = if (message.role == "assistant" && message.content.isNotBlank()) {
                         {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -278,7 +280,7 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
                             vm.toast("已复制回答")
                         }
                     } else null,
-                    onRetry = if (retryQuestion != null && ready && !busy) { { send(retryQuestion) } } else null,
+                    onRetry = if (retryQuestion != null && !needsImage && ready && !busy) { { send(retryQuestion) } } else null,
                 )
             }
             streaming?.let { partial ->
