@@ -14,6 +14,7 @@ import com.retainpdf.android.data.db.Schema
 import com.retainpdf.android.data.db.SyncSchema
 import com.retainpdf.android.ui.InkHistory
 import com.retainpdf.android.ui.InkBrush
+import com.retainpdf.android.ui.InkStrokeBuilder
 import com.retainpdf.android.ui.Nib
 import com.retainpdf.android.ui.PendingPhoto
 import com.retainpdf.android.ui.decodeBrushes
@@ -31,6 +32,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.sql.DriverManager
 import java.io.ByteArrayOutputStream
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 class InkTest {
     private val page = InkPage("first", BookPane.SOURCE, "", 0)
@@ -78,19 +82,173 @@ class InkTest {
         assertEquals("0.55 mm", pen.widthLabel)
         assertEquals(0.55f / 210, pen.relativeWidth(595), 0.00001f)
         assertEquals(pen.relativeWidth(595), pen.relativeWidth(1190) * 2)
-        assertEquals(1f, pen.copy(sensitivity = 0).pressure(0.1f))
-        assertEquals(0.55f, pen.pressure(0.1f), 0.00001f)
-        assertEquals(1.6f, pen.pressure(2f))
+        assertEquals(1f, pen.pressure(0.5f))
+        assertEquals(pen.pressure(1f), pen.pressure(1.5f))
+        assertTrue(pen.pressure(0.25f) < 0.6f && pen.pressure(0.75f) > 1.5f)
+        assertTrue(pen.widthFactor(0.1f, 1f, 0f) < pen.widthFactor(0.18f, 1f, 0f))
+        assertTrue((0..100).map { pen.pressure(it / 100f) }.zipWithNext().all { (a, b) -> a <= b })
+        val pencil = pen.copy(nib = Nib.PENCIL)
+        assertTrue(pencil.pressure(0.25f) > pen.pressure(0.25f))
+        assertTrue(pencil.pressure(0.75f) < pen.pressure(0.75f))
         assertTrue((pen.strokeColor ushr 24) > (pen.copy(flow = 10).strokeColor ushr 24))
         assertTrue((pen.strokeColor ushr 24) > (Nib.HIGHLIGHTER.defaultBrush().strokeColor ushr 24))
-        assertEquals(0xffff0000.toInt(), pen.strokeColor)
-        assertEquals(0xff000000.toInt(), pen.copy(color = inkColors.getValue("黑色")).strokeColor)
-        val a = InkPoint(0.1f, 0.1f)
-        val b = InkPoint(0.8f, 0.8f)
-        assertEquals(b, pen.filtered(null, b, false))
-        assertEquals(b, pen.filtered(a, b, true))
-        assertTrue(pen.filtered(a, b, false).x > pen.copy(flow = 0).filtered(a, b, false).x)
-        assertTrue(pen.filtered(a, b, false).x > pen.copy(stability = 100).filtered(a, b, false).x)
+        assertEquals(0xffff0000.toInt(), pen.copy(flow = 100).strokeColor)
+        assertEquals(0xff000000.toInt(), pen.copy(color = inkColors.getValue("黑色"), flow = 100).strokeColor)
+    }
+
+    private fun sampleLine(brush: InkBrush = InkBrush(), interval: Long = 16L, vertical: Boolean = false,
+                           pxPerDp: Float = 1f, pressure: Float? = null): List<InkPoint> {
+        val stroke = InkStrokeBuilder(brush, IntSize(500, 500), pxPerDp)
+        for (i in 0..20) {
+            val s = i * 6f * pxPerDp
+            val at = if (vertical) Offset(10f, s) else Offset(s, 10f)
+            stroke.add(at, i * interval, pressure, i == 20)
+        }
+        return stroke.points.toList()
+    }
+
+    @Test fun speedDirectionAndNibAffectTouchEvenWithoutPressure() {
+        fun body(points: List<InkPoint>) = points[points.size / 2].pressure
+        val slow = body(sampleLine(interval = 60L))
+        val fast = body(sampleLine(interval = 4L))
+        assertTrue(slow > fast * 2f)
+        assertTrue(body(sampleLine(vertical = true)) > body(sampleLine()) + 0.3f)
+        assertEquals(body(sampleLine()), body(sampleLine(pxPerDp = 0.5f)), 0.001f)
+        assertEquals(body(sampleLine()), body(sampleLine(pxPerDp = 3f)), 0.001f)
+        assertEquals(sampleLine(), sampleLine(pressure = 0f))
+        val pencil = Nib.PENCIL.defaultBrush()
+        assertTrue(body(sampleLine(pencil, 60)) < body(sampleLine(pencil, 4)) * 1.3f)
+        assertTrue(sampleLine(Nib.HIGHLIGHTER.defaultBrush()).all { it.pressure == 1f })
+    }
+
+    @Test fun constantStylusDefaultsUseSpeedUntilRealPressureArrives() {
+        for (raw in listOf(0f, 0.5f, 1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            for (interval in listOf(6L, 70L)) {
+                assertEquals(sampleLine(interval = interval), sampleLine(interval = interval, pressure = raw))
+            }
+        }
+        val stroke = InkStrokeBuilder(InkBrush(stability = 0, flow = 100), IntSize(500, 500), 1f)
+        fun move(i: Int, raw: Float?) {
+            stroke.add(Offset(24f * i, 100f), i * 12L, raw)
+        }
+        move(0, 1f)
+        move(1, 1f)
+        assertTrue(stroke.points.last().pressure < 0.7f)
+        move(2, 0.2f)
+        assertTrue(stroke.points.last().pressure < 0.5f)
+        move(3, 1f)
+        assertTrue(stroke.points.last().pressure > 1.4f)
+        move(4, 0f)
+        move(5, null)
+        assertTrue(stroke.points.last().pressure > 1.6f)
+    }
+
+    @Test fun zeroSensitivityIsUniformForEveryPressureAndSpeed() {
+        for (nib in Nib.entries) {
+            val brush = nib.defaultBrush().copy(sensitivity = 0)
+            for (raw in listOf(null, 0.1f, 0.5f, 1f)) {
+                assertTrue(sampleLine(brush, 5L, pressure = raw).all { it.pressure == 1f })
+                assertTrue(sampleLine(brush, 60L, vertical = true, pressure = raw).all { it.pressure == 1f })
+            }
+        }
+    }
+
+    @Test fun stabilityAndFlowLimitLagWithoutMovingEndpoints() {
+        fun path(brush: InkBrush): List<InkPoint> {
+            val stroke = InkStrokeBuilder(brush, IntSize(100, 100), 1f)
+            stroke.add(Offset.Zero, 0L, 0.5f)
+            stroke.add(Offset(2f, 0f), 10L, 0.8f)
+            stroke.add(Offset(6f, 0f), 20L, 0f, true)
+            return stroke.points.toList()
+        }
+        val pen = InkBrush()
+        val normal = path(pen)
+        assertTrue(normal[1].x > path(pen.copy(stability = 100))[1].x)
+        assertTrue(normal[1].x > path(pen.copy(flow = 0))[1].x)
+        assertTrue(normal[1].pressure > path(pen.copy(flow = 0))[1].pressure)
+        assertEquals(0.02f, path(pen.copy(stability = 0, flow = 100))[1].x)
+        assertEquals(0f, normal.first().x)
+        assertEquals(0.06f, normal.last().x)
+        val fast = sampleLine(pen.copy(stability = 100, flow = 0), interval = 4L)
+        assertTrue(fast.any { it.x * 500 in 55f..60f })
+    }
+
+    @Test fun stabilityDampsSidewaysTremorAndWidthNoiseAtDifferentSpeeds() {
+        for (interval in listOf(8L, 16L)) for (speed in listOf(0.1f, 0.8f)) {
+            fun jitter(stability: Int): Pair<Double, Float> {
+                val stroke = InkStrokeBuilder(InkBrush(stability = stability), IntSize(1000, 500), 1f)
+                val deviations = mutableListOf<Double>()
+                val widths = mutableListOf<Float>()
+                // 1 dp 的左右偏移，10 Hz。取书写中的笔尖，不允许抬笔后才修正。
+                for (time in 0L..1000L step interval) {
+                    val at = Offset(20f + speed * time, 100f + sin(2 * PI * time / 100).toFloat())
+                    stroke.add(at, time, null)
+                    val last = stroke.points.last()
+                    val offset = last.offset(IntSize(1000, 500))
+                    assertTrue("lag at $stability%", (at - offset).getDistance() < 5f)
+                    if (time >= 200) {
+                        deviations += (offset.y - 100.0) * (offset.y - 100.0)
+                        widths += last.pressure
+                    }
+                }
+                return sqrt(deviations.average()) to (widths.max() - widths.min())
+            }
+            val off = jitter(0)
+            val normal = jitter(50)
+            val strong = jitter(100)
+            val report = "interval=$interval speed=$speed, rms/width range: $off $normal $strong"
+            println(report)
+            assertTrue(report, normal.first < off.first * 0.55)
+            assertTrue(report, strong.first < normal.first * 0.75)
+            if (speed == 0.1f) assertTrue(report, normal.second < off.second * 0.4f)
+        }
+    }
+
+    @Test fun stabilityKeepsCornersReversalsAndPressureAtDifferentZoomLevels() {
+        val size = IntSize(500, 500)
+        for (scale in listOf(0.5f, 1f, 3f)) {
+            val stroke = InkStrokeBuilder(InkBrush(stability = 100), size, scale)
+            for (i in 0..48) {
+                val x = 10f + 2 * minOf(i, 16) - 2 * maxOf(0, i - 32)
+                val y = 10f + 2 * (i - 16).coerceIn(0, 16)
+                stroke.add(Offset(x, y) * scale, i * 8L, if (i in 20..24) 0.95f else 0.1f, i == 48)
+            }
+            val path = stroke.points.map { it.offset(size) / scale }
+            assertTrue(path.any { (it - Offset(42f, 10f)).getDistance() < 3f })
+            assertTrue(path.any { (it - Offset(42f, 42f)).getDistance() < 3f })
+            assertTrue(path.all { it.x <= 43.5f && it.y <= 43.5f })
+            assertTrue(stroke.points.maxOf { it.pressure } > 1.6f)
+            assertTrue((path.last() - Offset(10f, 42f)).getDistance() < 0.001f)
+        }
+    }
+
+    @Test fun taperIsLocalEvenWithSparseSamplesAndStationaryLift() {
+        val stroke = InkStrokeBuilder(InkBrush(), IntSize(100, 100), 1f)
+        stroke.add(Offset.Zero, 0L, 0.7f)
+        stroke.add(Offset(90f, 0f), 50L, 0.7f)
+        stroke.add(Offset(90f, 0f), 60L, 0f, true)
+        val points = stroke.points
+        assertTrue(points.first().pressure < points[1].pressure * 0.6f)
+        assertTrue(points.last().pressure < points[points.lastIndex - 2].pressure * 0.4f)
+        assertTrue(points[1].x <= 0.05f && points[points.lastIndex - 2].x >= 0.82f)
+        assertEquals(0.9f, points.last().x)
+        val slash = InkStrokeBuilder(InkBrush(), IntSize(100, 100), 1f)
+        slash.add(Offset.Zero, 0L, null)
+        slash.add(Offset(5f, 0f), 5L, null, true)
+        assertEquals(4, slash.points.size)
+        assertTrue(slash.points.zipWithNext().all { (a, b) -> a.x < b.x })
+    }
+
+    @Test fun repeatedSamplesKeepDotAndZeroPressureLiftDoesNotBlot() {
+        val stroke = InkStrokeBuilder(InkBrush(), IntSize(100, 100), 1f)
+        stroke.add(Offset(50f, 50f), 0L, 0.1f)
+        stroke.add(Offset(50f, 50f), 0L, 0.8f)
+        stroke.add(Offset(50f, 50f), 20L, 0f, true)
+        assertEquals(InkBrush().pressure(0.8f), stroke.points.single().pressure)
+        val light = sampleLine(pressure = 0.12f)
+        val heavy = sampleLine(pressure = 0.85f)
+        assertTrue(heavy[8].pressure > light[8].pressure * 3)
+        assertTrue(light.last().pressure <= light[8].pressure)
     }
 
     @Test fun caseRoundTripRetainsAllBrushParametersAndSkipsInvalidEntries() {

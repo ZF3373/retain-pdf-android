@@ -5,9 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.retainpdf.android.data.InkPoint
 import org.json.JSONArray
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal val inkColors = linkedMapOf(
@@ -41,26 +41,46 @@ internal data class InkBrush(
     // PdfRenderer 返回的尺寸单位为 1/72 英寸。保留原笔迹按页宽归一化的格式。
     fun relativeWidth(pageWidthPt: Int) = width * 0.01f * 72f / (25.4f * pageWidthPt)
 
-    fun pressure(raw: Float): Float =
-        (1f + (raw - 0.55f) * sensitivity / 80f).coerceIn(0.2f, 1.6f)
+    // 以正常力度为中心，钢笔在常用压力区间响应更快，重压时逐渐饱和。
+    fun pressure(raw: Float): Float {
+        val p = raw.coerceIn(0f, 1f) * 2f - 1f
+        val response = when (nib) {
+            Nib.PEN -> p * (1.45f - 0.45f * abs(p)) * (if (p < 0) 0.95f else 1.2f)
+            Nib.PENCIL -> p * 0.48f
+            Nib.HIGHLIGHTER -> p * 0.15f
+        }
+        return (1f + sensitivity / 100f * response).coerceAtLeast(0.2f)
+    }
+
+    // speed 为从慢写到疾书的 0..1，vertical 为笔画方向的竖向分量平方。
+    // 触摸设备的 pressure 常为固定值，改用笔速和笔尖方向模拟提按。
+    fun widthFactor(raw: Float?, speed: Float, vertical: Float): Float {
+        val base = raw?.let(::pressure) ?: 1f
+        val motion = when (nib) {
+            Nib.PEN -> if (raw == null) {
+                0.4f + 0.55f * vertical - 1.05f * speed
+            } else {
+                // 轻压时同比减弱方向和速度的修正，给细线保留压力层次。
+                minOf(base, 1f) * (0.38f * (vertical - 0.5f) + 0.26f * (0.5f - speed))
+            }
+            Nib.PENCIL -> if (raw == null) 0.12f - 0.24f * speed else 0f
+            Nib.HIGHLIGHTER -> 0f
+        }
+        val wetness = when (nib) {
+            Nib.PEN -> 1f + (flow - 80) * 0.004f
+            Nib.PENCIL -> 1f + (flow - 55) * 0.002f
+            Nib.HIGHLIGHTER -> 1f
+        }
+        return ((base + motion * (sensitivity / 100f)) * wetness).coerceIn(0.2f, 2.3f)
+    }
 
     val strokeColor: Int get() {
         val opacity = when (nib) {
-            // A pen should look like ink, rather than a pale overlay. Keep a
-            // small flow range for existing brush controls and reach full
-            // opacity at the default flow value.
-            Nib.PEN -> (0.72f + flow * 0.0035f).coerceAtMost(1f)
+            Nib.PEN -> (0.55f + flow * 0.0045f).coerceIn(0.55f, 1f)
             Nib.HIGHLIGHTER -> 0.12f + flow * 0.003f
-            Nib.PENCIL -> (0.55f + flow * 0.0055f).coerceAtMost(1f)
+            Nib.PENCIL -> (0.35f + flow * 0.0065f).coerceAtMost(1f)
         }
         return (color and 0xffffff) or ((opacity * 255).roundToInt() shl 24)
-    }
-
-    // 只过滤中间采样，起笔、收笔始终精确命中。低出墨速度增加跟随滞后。
-    fun filtered(last: InkPoint?, point: InkPoint, end: Boolean): InkPoint {
-        if (last == null || end) return point
-        val weight = (1f - stability * 0.0075f) * (0.5f + flow * 0.005f)
-        return point.copy(x = last.x + (point.x - last.x) * weight, y = last.y + (point.y - last.y) * weight)
     }
 }
 

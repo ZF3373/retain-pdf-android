@@ -303,7 +303,7 @@ private fun ReaderContent(
             ink.clearTemporary()
             position = target.bounded(pages.count(next))
             mode = next
-            panel = null
+            if (!splitAiPanel) panel = null
         }
         fun jumpToPage(page: Int, pane: BookPane? = null) {
             val preferred = pane?.let { ReaderMode.single(it) }

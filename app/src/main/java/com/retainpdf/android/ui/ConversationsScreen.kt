@@ -511,7 +511,11 @@ private fun ChatBubble(message: MessageRow, onCopy: (() -> Unit)? = null, onRetr
                             Spacer(Modifier.width(8.dp))
                             Text("思考中…", style = MaterialTheme.typography.bodyMedium, color = skin.muted)
                         }
-                        else -> Text(message.content, style = MaterialTheme.typography.bodyMedium, color = skin.ink)
+                        else -> if (message.role == "assistant") {
+                            MarkdownText(message.content, skin.ink)
+                        } else {
+                            Text(message.content, style = MaterialTheme.typography.bodyMedium, color = skin.ink)
+                        }
                     }
                     if (message.status == "failed" && onRetry != null) {
                         TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)) { Text("重试") }

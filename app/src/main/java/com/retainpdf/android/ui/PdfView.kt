@@ -3,9 +3,17 @@ package com.retainpdf.android.ui
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.view.ViewConfiguration
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,18 +46,26 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.retainpdf.android.data.BookPane
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -118,6 +134,100 @@ internal fun renderSize(width: Int, height: Int, viewportWidth: Int): IntSize {
     return IntSize((width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1))
 }
 
+// 只跟踪交给列表的距离，不把页内平移或抬起一指时的中心点跳变计入速度。
+private class InkDrag(start: Long) {
+    private val tracker = VelocityTracker().apply { addPosition(start, Offset.Zero) }
+    private var distance = 0f
+    private var lastMove = start
+    val deltas = Channel<Float>(Channel.UNLIMITED)
+    var velocity = 0f
+        private set
+
+    fun move(time: Long, delta: Float) {
+        distance += delta
+        tracker.addPosition(time, Offset(0f, distance))
+        if (delta != 0f) {
+            lastMove = time
+            deltas.trySend(delta)
+        }
+    }
+
+    fun release(time: Long, config: ViewConfiguration, slop: Float) {
+        // 按住再松手，或一指离开后另一指停留，都应停在当前位置。
+        if (time - lastMove > 60L || abs(distance) < slop) return
+        val speed = tracker.calculateVelocity().y
+        val limit = config.scaledMaximumFlingVelocity.toFloat()
+        if (abs(speed) >= config.scaledMinimumFlingVelocity) velocity = speed.coerceIn(-limit, limit)
+    }
+}
+
+// 单指书写已经消费了按下事件，LazyColumn 无法中途接手。用列表坐标跟踪双指，
+// 即使两指跨栏、跨页或起手页滚出视窗，仍是同一次滚动。
+private fun Modifier.inkNavigation(
+    ink: ReaderInk, state: LazyListState, fling: FlingBehavior, config: ViewConfiguration,
+): Modifier {
+    if (!ink.enabled || ink.tools.stylusOnly) return this
+    return pointerInput(ink, state, fling, config) {
+        coroutineScope {
+            var motion: Job? = null
+            awaitEachGesture {
+                var penInGesture = false
+                var stopping = false
+                var scroll: InkDrag? = null
+                var pendingZoom = 1f
+                var zooming = false
+                try {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (scroll == null && motion?.isActive == true && event.changes.any { it.pressed && !it.previousPressed }) {
+                            // 轻触停止惯性，避免在停下的位置留下墨点。笔尖仍可以直接书写。
+                            motion?.cancel()
+                            stopping = true
+                        }
+                        if (event.changes.any { it.type.pen }) penInGesture = true
+                        if (penInGesture) continue
+                        val time = event.changes.first().uptimeMillis
+                        if (scroll == null) {
+                            if (event.changes.count { it.pressed && it.type.touchLike } < 2) {
+                                if (stopping) event.changes.forEach { it.consume() }
+                                continue
+                            }
+                            val drag = InkDrag(time)
+                            scroll = drag
+                            motion = launch {
+                                state.scroll(MutatePriority.UserInput) {
+                                    for (delta in drag.deltas) scrollBy(delta)
+                                }
+                                if (drag.velocity != 0f) state.scroll {
+                                    with(fling) { performFling(drag.velocity) }
+                                }
+                            }
+                        }
+                        if (event.changes.count { it.pressed && it.previousPressed } >= 2) {
+                            // 平行滑动时忽略指距微小变化，捏合超过阈值后补回初始缩放量。
+                            pendingZoom *= event.calculateZoom()
+                            if (abs(1f - pendingZoom) * event.calculateCentroidSize() > viewConfiguration.touchSlop) {
+                                zooming = true
+                            }
+                            val pan = event.calculatePan()
+                            val remaining = ink.touchTransform?.invoke(if (zooming) pendingZoom else 1f, pan) ?: pan.y
+                            if (zooming) pendingZoom = 1f
+                            scroll.move(time, -remaining)
+                        }
+                        if (!zooming && event.changes.none { it.pressed }) {
+                            scroll.release(time, config, viewConfiguration.touchSlop)
+                        }
+                        // 一根手指先离开时，剩下的手指也不能重新落笔。
+                        event.changes.forEach { it.consume() }
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    scroll?.deltas?.close()
+                }
+            }
+        }
+    }
+}
+
 /** 按页配对共用滚动容器，较短的一栏留空，任意一边都能连续拖动。 */
 @Composable
 internal fun PdfPages(
@@ -135,8 +245,10 @@ internal fun PdfPages(
         val gap = 8.dp
         val columns = if (source != null && translated != null) 2 else 1
         val width = ((constraints.maxWidth - with(LocalDensity.current) { gap.roundToPx() } * (columns + 1)) / columns).coerceAtLeast(1)
+        val fling = ScrollableDefaults.flingBehavior()
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().inkNavigation(ink, state, fling, ViewConfiguration.get(LocalContext.current)),
+            flingBehavior = fling,
             state = state,
             contentPadding = PaddingValues(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
@@ -212,14 +324,17 @@ private fun ZoomablePage(image: RenderedPage, description: String, ink: ReaderIn
     var size by remember { mutableStateOf(IntSize.Zero) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    fun transformPage(zoom: Float, pan: Offset) {
+    fun transformPage(zoom: Float, pan: Offset): Float {
         scale = (scale * zoom).coerceIn(1f, 5f)
         val limitX = size.width * (scale - 1f) / 2
         val limitY = size.height * (scale - 1f) / 2
+        // 缩小时页面自身回到边界的位移不应带动列表。
+        val startY = offset.y.coerceIn(-limitY, limitY)
         offset = Offset(
             (offset.x + pan.x).coerceIn(-limitX, limitX),
-            (offset.y + pan.y).coerceIn(-limitY, limitY),
+            (startY + pan.y).coerceIn(-limitY, limitY),
         )
+        return pan.y - (offset.y - startY)
     }
     val transform = rememberTransformableState { zoom, pan, _ -> transformPage(zoom, pan) }
     // 笔迹和 PDF 共用图层，Compose 会将触点逆变换到同一页内坐标系。

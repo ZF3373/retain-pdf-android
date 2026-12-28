@@ -31,6 +31,8 @@ internal class ReaderInk(
     val enabled get() = tools.enabled
     var selection by mutableStateOf<InkSelection?>(null)
     var photo by mutableStateOf<PendingPhoto?>(null)
+    // 仅在首指按住纸面期间有效。页面先处理缩放和平移，返回未用掉的纵向位移（屏幕像素）。
+    var touchTransform: ((Float, Offset) -> Float)? = null
 
     fun clearTemporary() {
         selection = null

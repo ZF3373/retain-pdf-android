@@ -26,15 +26,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 internal fun BrushPanel(ink: ReaderInk, toast: (String) -> Unit) {
     val tools = ink.tools
     val brush = tools.brush
+    BrushPreview(brush)
     InkSlider("压力灵敏度", brush.sensitivity) { tools.brush = brush.copy(sensitivity = it) }
     InkSlider("粗细", brush.width, brush.nib.minWidth, brush.nib.maxWidth, brush.widthLabel) {
         tools.brush = brush.copy(width = it)
@@ -60,6 +64,34 @@ internal fun BrushPanel(ink: ReaderInk, toast: (String) -> Unit) {
         tools.updatePresets(listOf(brush) + tools.presets)
         toast(if (exists) "这支笔已在笔盒中" else "已添加到笔盒")
     }
+}
+
+@Composable
+private fun BrushPreview(brush: InkBrush) {
+    // 用和纸面相同的采样及绘制逻辑，模拟从轻到重再提笔的一条曲线。
+    val points = remember(brush) {
+        val stroke = InkStrokeBuilder(brush, IntSize(240, 48), 1f)
+        for (i in 0..60) {
+            val t = i / 60f
+            // 固定加入一小段手抖，拖动「笔画稳定」时可以直接比较同一轨迹。
+            val tremor = 1.35f * sin(18 * PI * t).toFloat()
+            val y = 24f - 9f * sin(4 * PI * t).toFloat() + tremor
+            val pressure = 0.18f + 0.68f * sin(PI * t).toFloat()
+            stroke.add(Offset(12f + 216f * t, y), i * 9L, pressure, end = i == 60)
+        }
+        stroke.points.toList()
+    }
+    Canvas(Modifier.fillMaxWidth().height(48.dp)) {
+        val widthDp = brush.width * (if (brush.nib == Nib.HIGHLIGHTER) 0.02f else 0.08f)
+        drawStroke(brush.strokeColor, widthDp.dp.toPx() / size.width, points)
+    }
+    val hint = when {
+        brush.sensitivity == 0 -> "等宽书写 · 调高灵敏度可启用压感"
+        brush.nib == Nib.PEN -> "轻按细，重按粗 · 无压感时慢写粗、快写细"
+        brush.nib == Nib.PENCIL -> "铅笔粗细随力度轻微变化"
+        else -> "荧光笔随笔压轻微变化，出墨控制浓淡"
+    }
+    Text(hint, Modifier.padding(bottom = 10.dp), color = InkMuted, fontSize = 12.sp)
 }
 
 @Composable
