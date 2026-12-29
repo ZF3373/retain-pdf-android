@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,6 +57,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.retainpdf.android.data.ConversationRow
+import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.IMAGE_QUESTION_PREFIX
 import com.retainpdf.android.data.MessageRow
 
@@ -215,7 +218,10 @@ private fun NewConversationDialog(vm: AppViewModel, onDismiss: () -> Unit, onOpe
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Boolean, onBack: () -> Unit) {
+internal fun ChatPane(
+    vm: AppViewModel, conversation: ConversationRow, ready: Boolean, onBack: () -> Unit,
+    onAskPages: (() -> Unit)? = null, onJump: ((Int, BookPane) -> Unit)? = null,
+) {
     BackHandler(onBack = onBack)
     val id = conversation.conversationId
     val reply by vm.reply.collectAsState()
@@ -254,7 +260,7 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
     // Keep the composer docked to the chat viewport bottom. The window resizes for
     // the IME, while the composer itself does not add a second IME inset.
     Column(Modifier.fillMaxSize()) {
-        ChatHeader(conversation, bookTitle, onBack)
+        ChatHeader(conversation, bookTitle, onBack, onAskPages)
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().background(skin.bg),
             state = listState,
@@ -267,12 +273,22 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
                 }
             }
             itemsIndexed(messages, key = { _, message -> message.messageId }) { index, message ->
-                val retryQuestion = if (message.status == "failed") {
-                    messages.take(index).lastOrNull { it.role == "user" }?.content
+                val retryQuestion = if (message.role == "assistant" && message.status == "failed") {
+                    messages.getOrNull(index - 1)?.takeIf { it.role == "user" }?.content
                 } else null
                 val needsImage = retryQuestion?.startsWith(IMAGE_QUESTION_PREFIX) == true
+                val needsPreview = retryQuestion?.let { QuestionPages.fromQuestion(it) } != null
+                val range = if (onJump != null && message.role == "assistant") {
+                    messages.getOrNull(index - 1)?.takeIf { it.role == "user" }?.let {
+                        QuestionPages.fromQuestion(it.content)
+                    }
+                } else null
                 ChatBubble(
-                    if (needsImage) message.copy(error = "${message.error.orEmpty()}\n截图未保存，请重新框选提问。") else message,
+                    when {
+                        needsImage -> message.copy(error = "${message.error.orEmpty()}\n截图未保存，请重新框选提问。")
+                        needsPreview -> message.copy(error = "${message.error.orEmpty()}\n请在阅读器中重新选择页码并确认摘录。")
+                        else -> message
+                    },
                     onCopy = if (message.role == "assistant" && message.content.isNotBlank()) {
                         {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -280,8 +296,18 @@ internal fun ChatPane(vm: AppViewModel, conversation: ConversationRow, ready: Bo
                             vm.toast("已复制回答")
                         }
                     } else null,
-                    onRetry = if (retryQuestion != null && !needsImage && ready && !busy) { { send(retryQuestion) } } else null,
+                    onRetry = if (retryQuestion != null && !needsImage && !needsPreview && ready && !busy) {
+                        { send(retryQuestion) }
+                    } else null,
                 )
+                if (range != null && onJump != null && message.status == "complete") {
+                    val cited = remember(range, message.content) { range.citedIn(message.content) }
+                    if (cited.isNotEmpty()) Row(Modifier.padding(start = 36.dp).horizontalScroll(rememberScrollState())) {
+                        for (page in cited) TextButton(onClick = { onJump(page - 1, range.pane) }) {
+                            Text("查看${range.pageLabel(page)}")
+                        }
+                    }
+                }
             }
             streaming?.let { partial ->
                 item(key = "streaming") {
@@ -369,7 +395,7 @@ internal fun ConversationCard(conversation: ConversationRow, onClick: () -> Unit
 }
 
 @Composable
-private fun ChatHeader(conversation: ConversationRow, bookTitle: String?, onBack: () -> Unit) {
+private fun ChatHeader(conversation: ConversationRow, bookTitle: String?, onBack: () -> Unit, onAskPages: (() -> Unit)?) {
     val skin = LocalRetainColors.current
     Surface(
         Modifier.fillMaxWidth(),
@@ -392,6 +418,7 @@ private fun ChatHeader(conversation: ConversationRow, bookTitle: String?, onBack
                     color = skin.muted,
                 )
             }
+            if (onAskPages != null) TextButton(onClick = onAskPages) { Text("指定页提问") }
         }
     }
 }

@@ -88,6 +88,7 @@ fun LibraryScreen(
     onEditTitle: (BookRow) -> Unit,
     onDeleteBook: (BookRow) -> Unit,
     onManageCollections: (BookRow) -> Unit,
+    onBackup: (BookRow) -> Unit,
 ) {
     val books by vm.books.collectAsState()
     val skin = LocalRetainColors.current
@@ -155,6 +156,7 @@ fun LibraryScreen(
                         onEditTitle = { onEditTitle(book) },
                         onDelete = { onDeleteBook(book) },
                         onCollections = { onManageCollections(book) },
+                        onBackup = { onBackup(book) },
                         onStatus = { vm.updateReadingStatus(book.documentId, it) },
                     )
                 }
@@ -172,6 +174,7 @@ fun LibraryScreen(
                         onEditTitle = { onEditTitle(book) },
                         onDelete = { onDeleteBook(book) },
                         onCollections = { onManageCollections(book) },
+                        onBackup = { onBackup(book) },
                         onStatus = { vm.updateReadingStatus(book.documentId, it) },
                     )
                     HorizontalDivider(color = skin.line.copy(alpha = 0.4f), thickness = 1.dp)
@@ -281,6 +284,7 @@ private fun BookCard(
     onEditTitle: () -> Unit,
     onDelete: () -> Unit,
     onCollections: () -> Unit,
+    onBackup: () -> Unit,
     onStatus: (String) -> Unit,
 ) {
     val skin = LocalRetainColors.current
@@ -347,7 +351,7 @@ private fun BookCard(
                 ) {
                     Icon(RetainIcons.More, "更多", Modifier.size(14.dp), tint = skin.ink)
                 }
-                BookMenu(menu, { menu = false }, onEditTitle, onCollections, onStatus, onDelete)
+                BookMenu(menu, { menu = false }, onEditTitle, onCollections, onStatus, onBackup, onDelete)
             }
         }
         // 标题两行 + 「N 页 · 日期」(BookCard mt-2)
@@ -377,6 +381,7 @@ private fun BookListRow(
     onEditTitle: () -> Unit,
     onDelete: () -> Unit,
     onCollections: () -> Unit,
+    onBackup: () -> Unit,
     onStatus: (String) -> Unit,
 ) {
     val skin = LocalRetainColors.current
@@ -424,7 +429,7 @@ private fun BookListRow(
             ) {
                 Icon(RetainIcons.More, "更多", Modifier.size(16.dp), tint = skin.muted)
             }
-            BookMenu(menu, { menu = false }, onEditTitle, onCollections, onStatus, onDelete)
+            BookMenu(menu, { menu = false }, onEditTitle, onCollections, onStatus, onBackup, onDelete)
         }
     }
 }
@@ -436,12 +441,14 @@ private fun BookMenu(
     onEditTitle: () -> Unit,
     onCollections: () -> Unit,
     onStatus: (String) -> Unit,
+    onBackup: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val skin = LocalRetainColors.current
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = skin.paper) {
         DropdownMenuItem(text = { Text("重命名", fontSize = 13.sp) }, onClick = { onDismiss(); onEditTitle() })
         DropdownMenuItem(text = { Text("加入/移出合集", fontSize = 13.sp) }, onClick = { onDismiss(); onCollections() })
+        DropdownMenuItem(text = { Text("本书批注备份", fontSize = 13.sp) }, onClick = { onDismiss(); onBackup() })
         DropdownMenuItem(text = { Text("标为未读", fontSize = 13.sp) }, onClick = { onDismiss(); onStatus("unread") })
         DropdownMenuItem(text = { Text("标为在读", fontSize = 13.sp) }, onClick = { onDismiss(); onStatus("reading") })
         DropdownMenuItem(text = { Text("标为读完", fontSize = 13.sp) }, onClick = { onDismiss(); onStatus("done") })

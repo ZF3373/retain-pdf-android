@@ -1,5 +1,6 @@
 package com.retainpdf.android.data
 
+import com.retainpdf.android.core.sync.PaperLibrary
 import com.retainpdf.android.core.sync.SyncFiles
 import com.retainpdf.android.core.db.Sql
 import java.io.File
@@ -55,6 +56,7 @@ data class FavoriteRow(
     val note: String,
     val createdAt: String,
     val bookTitle: String?,
+    val important: Boolean = false,
 )
 
 data class GlossaryRow(
@@ -235,21 +237,42 @@ class Library(private val db: AppDatabase) {
         }
     }
 
+    private fun hasOriginal(book: BookRow): Boolean {
+        val file = sourcePdf(book) ?: return false
+        return SyncFiles.fileHash(db.syncDb, db.dataRoot, file)?.sha256 == book.documentId
+    }
+
+    /** Git 对象号仅用于跳过下载。本机删除后，旧缓存不能拦住下次导入。 */
+    internal fun paperLibrary(pageCount: (File) -> Int) = object : PaperLibrary {
+        override fun hasBlob(sha: String): Boolean {
+            val id = db.syncDb.stateGet("github_blob:$sha") ?: return false
+            return book(id)?.let(::hasOriginal) == true
+        }
+
+        override fun add(file: File, filename: String, sha: String): Boolean =
+            storePdf(file, filename, pageCount(file), sha).second
+    }
+
     /** 导入本地 PDF:与电脑版相同的编号规则(条目编号 = 内容 sha256)。 */
-    fun importPdf(tempFile: File, filename: String, pageCount: Int): String {
+    fun importPdf(tempFile: File, filename: String, pageCount: Int): String =
+        storePdf(tempFile, filename, pageCount, null).first
+
+    private fun storePdf(tempFile: File, filename: String, pageCount: Int, blob: String?): Pair<String, Boolean> {
         require(pageCount > 0) { "PDF 没有可读页面" }
         val hash = SyncFiles.sha256File(tempFile)
+        // 书架条目仍在但原文丢失时，补一份可读文件，保留已有标题、笔记和阅读进度。
+        val repair = blob != null && book(hash)?.let(::hasOriginal) == false
         val bytes = tempFile.length()
         val now = nowIso()
         val title = filename.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { filename }
         var pending: File? = null
         try {
-            db.use { sql ->
+            return db.use { sql ->
                 sql.transaction {
                     val existing = sql.query(
                         "SELECT item_id FROM library_items WHERE item_id = ?", listOf(hash),
                     ).rows.isNotEmpty()
-                    if (!existing) {
+                    if (!existing || repair) {
                         val uploadId = buildId()
                         val relative = "uploads/$uploadId/book.pdf"
                         val target = File(db.dataRoot, relative)
@@ -261,6 +284,8 @@ class Library(private val db: AppDatabase) {
                             "INSERT INTO uploads(upload_id, filename, stored_path, bytes, page_count, uploaded_at, developer_mode, content_hash) VALUES(?, ?, ?, ?, ?, ?, 0, ?)",
                             listOf(uploadId, filename, relative, bytes, pageCount, now, hash),
                         )
+                    }
+                    if (!existing) {
                         sql.exec(
                             "INSERT INTO library_items(item_id, item_type, created_at, updated_at) VALUES(?, 'reference', ?, ?)",
                             listOf(hash, now, now),
@@ -274,13 +299,14 @@ class Library(private val db: AppDatabase) {
                             listOf(hash, filename, pageCount, bytes, now, now, hash),
                         )
                     }
+                    if (blob != null) db.syncDb.stateSet("github_blob:$blob", hash)
+                    hash to !existing
                 }
             }
         } catch (e: Exception) {
             pending?.let { it.delete(); it.parentFile?.delete() }
             throw e
         }
-        return hash
     }
 
     /** 删除书:任务、上传、目录一起清(触发器记删除,同步给其它设备)。 */
@@ -356,26 +382,7 @@ class Library(private val db: AppDatabase) {
 
     // ---------------------------------------------------------------- 笔记(收藏)
 
-    fun favorites(documentId: String? = null): List<FavoriteRow> = read { sql ->
-        val where = if (documentId != null) "AND n.file_id = ?" else ""
-        val args = if (documentId != null) listOf(documentId) else emptyList()
-        sql.query(
-            """
-            SELECT n.item_id, n.file_id, n.page, n.quote_exact, n.body, i.created_at, r.title, n.pane
-            FROM item_notes n
-            JOIN library_items i ON i.item_id = n.item_id
-            LEFT JOIN item_references r ON r.item_id = n.file_id
-            WHERE i.deleted_at IS NULL $where ORDER BY i.created_at DESC
-            """.trimIndent(),
-            args,
-        ).rows.map { row ->
-            FavoriteRow(
-                row[0] as String, row[1] as String, (row[2] as Number).toInt() - 1,
-                BookPane.fromValue(row[7]),
-                row[3] as String, row[4] as String, row[5] as String, row[6] as? String,
-            )
-        }
-    }
+    fun favorites(documentId: String? = null): List<FavoriteRow> = read { BookNotes(it).list(documentId) }
 
     fun addFavorite(documentId: String, pageIdx: Int, pane: BookPane, quote: String, note: String): String {
         val id = "note-${buildId()}"
@@ -396,24 +403,6 @@ class Library(private val db: AppDatabase) {
             }
         }
         return id
-    }
-
-    fun updateFavoriteNote(favoriteId: String, note: String) {
-        val now = nowIso()
-        db.use { sql ->
-            sql.transaction {
-                sql.exec("UPDATE item_notes SET body = ? WHERE item_id = ?", listOf(note, favoriteId))
-                sql.exec("UPDATE library_items SET updated_at = ? WHERE item_id = ?", listOf(now, favoriteId))
-            }
-        }
-    }
-
-    /** 删是进回收站(和电脑版一样):列表不再出现,别的设备同步这个删除。 */
-    fun deleteFavorite(favoriteId: String) {
-        val now = nowIso()
-        db.use { sql ->
-            sql.exec("UPDATE library_items SET deleted_at = ?, updated_at = ? WHERE item_id = ?", listOf(now, now, favoriteId))
-        }
     }
 
     // ---------------------------------------------------------------- 术语表

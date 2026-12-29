@@ -4,6 +4,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import com.retainpdf.android.data.InkPoint
+import kotlin.math.sqrt
 
 /** 一次落笔独立采样。坐标在页内，速度和笔锋长度按屏幕 dp 计算，保存的 pressure 已是最终线宽倍率。 */
 internal class InkStrokeBuilder(
@@ -15,8 +16,11 @@ internal class InkStrokeBuilder(
     private val smoothingMs = brush.stability * 0.24f + (100 - brush.flow) * 0.09f
     private val lagLimit = (0.5f + brush.stability * 0.03f + (100 - brush.flow) * 0.015f) * pxPerDp
     private val responseMs = 2f + (100 - brush.flow) * 0.12f
-    private val lateralMs = brush.stability * 0.84f
-    private val turnThreshold = (1f + brush.stability * 0.008f) * pxPerDp
+    private val lateralMs = brush.stability * 1.5f
+    private val turnThreshold = 1.5f * pxPerDp
+    // 按屏幕 dp 判断停笔。稳定度 50% 时半径为 0.8 dp，关闭稳定时保留微小移动。
+    private val restRadius = 0.8f * pxPerDp * sqrt(brush.stability / 50f)
+    private val restRadiusSquared = restRadius * restRadius
     private var velocity = Offset.Zero
     private var velocityWeight = 0f
     private var direction = Offset.Zero
@@ -38,18 +42,31 @@ internal class InkStrokeBuilder(
             }
         }
         val last = points.lastOrNull()
-        val delta = position - previous
-        val dt = (time - previousTime).coerceIn(1L, 100L).toFloat()
-        previous = position
-        previousTime = time
         if (last == null) {
+            previous = position
+            previousTime = time
             factor = brush.widthFactor(lastPressure, 0.5f, 0.5f)
             points.add(position.inkPoint(size, factor))
             return
         }
 
         val from = last.offset(size)
-        val filtered = stabilize(position - from, delta / dt, dt)
+        val gap = position - from
+        // 相对落笔点判断，慢慢移出范围也能起笔。原地加力保留最重的一次，抬笔不拖尾。
+        if (length == 0f && gap.getDistanceSquared() <= restRadiusSquared) {
+            if (!end) {
+                factor = maxOf(factor, brush.widthFactor(lastPressure, 0.5f, 0.5f))
+                points[0] = last.copy(pressure = factor)
+            }
+            return
+        }
+        val delta = position - previous
+        val dt = (time - previousTime).coerceIn(1L, 100L).toFloat()
+        previous = position
+        previousTime = time
+        val filtered = stabilize(gap, delta / dt, dt)
+        // 忽略小于静止半径 1/20 的残余线段，下一次仍从上一个实际落墨点量距离。
+        if (!end && filtered.getDistanceSquared() <= restRadiusSquared / 400f) return
         if (delta.getDistanceSquared() > 0f && velocity.getDistanceSquared() > 0f) {
             // 用平滑的速度和方向估算提按。起笔时按实际累计权重归一化，真实笔压单独响应。
             val speed = velocity.getDistance() / velocityWeight / pxPerDp
@@ -57,10 +74,6 @@ internal class InkStrokeBuilder(
             val vertical = velocity.y * velocity.y / velocity.getDistanceSquared()
             val target = brush.widthFactor(lastPressure, fast, vertical)
             factor += (target - factor) * (dt / (dt + responseMs))
-        } else if (!end && length == 0f) {
-            // 原地按下加力也能写出墨点，抬起时保留最重的一次。
-            factor = maxOf(factor, brush.widthFactor(lastPressure, 0.5f, 0.5f))
-            points[0] = last.copy(pressure = factor)
         }
 
         val point = (if (end) position else from + filtered).inkPoint(size, factor)
@@ -78,26 +91,31 @@ internal class InkStrokeBuilder(
     }
 
     private fun stabilize(gap: Offset, sampleVelocity: Offset, dt: Float): Offset {
-        // 沿笔画方向限制跟笔距离。横向单独滤波，快写时不会把细小的侧向抖动一起放大。
-        val follow = maxOf(dt / (dt + smoothingMs), 1f - lagLimit / gap.getDistance().coerceAtLeast(0.001f))
+        // 位移刚超过静止半径时逐渐跟进，快写仍限制跟笔距离。
+        val distance = gap.getDistance().coerceAtLeast(0.001f)
+        val motion = (1f - restRadiusSquared / (distance * distance)).coerceAtLeast(0f)
+        val follow = maxOf(motion * dt / (dt + smoothingMs), 1f - lagLimit / distance)
         val blend = dt / (dt + lateralMs)
         velocity += (sampleVelocity - velocity) * blend
         velocityWeight += (1f - velocityWeight) * blend
         direction += (velocity - direction) * blend
         val step = gap * follow
-        if (blend >= follow || direction.getDistanceSquared() == 0f) return step
+        val lateral = motion * blend
+        // 起笔时方向估计还不充分，先用平均速度，避免把第一两个点的偏差放大成弯钩。
+        val heading = velocity + (direction - velocity) * velocityWeight
+        if (lateral >= follow || heading.getDistanceSquared() == 0f) return step
 
-        val axis = direction / direction.getDistance()
+        val axis = heading / heading.getDistance()
         val sideways = gap - axis * (gap.x * axis.x + gap.y * axis.y)
-        // 从偏离约 1–2 dp 开始逐步放开，超过三倍时按转折处理，避免横折、钩和小圈被拉直。
+        // 偏离 1.5–4.5 dp 时逐步放开。轻摆对方向的影响小，明显转折则立即跟上。
         val turn = ((sideways.getDistance() / turnThreshold - 1f) * 0.5f).coerceIn(0f, 1f)
         if (turn > 0f) {
-            val catchUp = turn * 0.5f
+            val catchUp = turn * turn
             direction += (sampleVelocity - direction) * catchUp
             velocity += (sampleVelocity - velocity) * catchUp
             velocityWeight += (1f - velocityWeight) * catchUp
         }
-        return step - sideways * ((follow - blend) * (1f - turn))
+        return step - sideways * ((follow - lateral) * (1f - turn))
     }
 
     // 只收窄靠近端点的一小段。稀疏采样时在边界补点，避免一条长直线整段变成三角形。

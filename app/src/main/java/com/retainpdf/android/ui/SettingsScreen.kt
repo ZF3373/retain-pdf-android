@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.sp
  * 电脑版设置是弹窗多 tab;平板收成单页两节,顶部返回。
  */
 @Composable
-internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onShowModels: (ModelPickerRequest) -> Unit) {
+internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onBackup: () -> Unit, onGitHub: () -> Unit, onShowModels: (ModelPickerRequest) -> Unit) {
     val skin = LocalRetainColors.current
     val context = LocalContext.current
     val skinId by SkinState.current.collectAsState()
@@ -113,6 +113,20 @@ internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onShowModels: 
                     }
                 }
             }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        Column(Modifier.fillMaxWidth().paperCard(skin).clickable(onClick = onBackup).padding(16.dp)) {
+            Text("全书库批注备份", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.accent)
+            Spacer(Modifier.height(4.dp))
+            Text("导出或恢复本机的手写笔迹、插图和录音。换设备时请先导入或同步对应的书籍。", fontSize = 12.sp, color = skin.muted)
+        }
+        Spacer(Modifier.height(16.dp))
+
+        Column(Modifier.fillMaxWidth().paperCard(skin).clickable(onClick = onGitHub).padding(16.dp)) {
+            Text("GitHub 私人仓库", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.accent)
+            Spacer(Modifier.height(4.dp))
+            Text("从指定分支和目录下载 PDF 到书架。按内容去重，保留本地论文和批注。", fontSize = 12.sp, color = skin.muted)
         }
         Spacer(Modifier.height(16.dp))
 

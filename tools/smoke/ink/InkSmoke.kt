@@ -18,6 +18,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import androidx.activity.compose.setContent
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asImageBitmap
@@ -35,19 +37,29 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.UiSelector
 import androidx.test.uiautomator.Until
 import com.retainpdf.android.core.ai.AiProviders
+import com.retainpdf.android.core.sync.GitHubPapers
+import com.retainpdf.android.core.sync.PaperSource
 import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AppDatabase
 import com.retainpdf.android.data.BookHighlights
 import com.retainpdf.android.data.BookPane
+import com.retainpdf.android.data.GitHubAccount
+import com.retainpdf.android.data.InkEdit
 import com.retainpdf.android.data.InkPage
+import com.retainpdf.android.data.InkPoint
 import com.retainpdf.android.data.InkRecordings
 import com.retainpdf.android.data.InkStore
 import com.retainpdf.android.data.InkStroke
 import com.retainpdf.android.data.Library
 import com.retainpdf.android.sync.SyncManager
 import com.retainpdf.android.ui.drawStroke
+import com.retainpdf.android.ui.AppViewModel
+import com.retainpdf.android.ui.GitHubPapersDialog
+import com.retainpdf.android.ui.RetainTheme
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import okio.buffer
 import okio.source
 import org.json.JSONObject
@@ -57,11 +69,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -82,7 +96,7 @@ class InkSmoke {
 
     // 使用短横页，保证横屏对照模式下能同时操作两个页码。
     private fun createBook(name: String = title, secondPageHeight: Int = 400, selectionSample: Boolean = false,
-                           count: Int = 4, paragraphs: Boolean = false) {
+                           count: Int = 4, paragraphs: Boolean = false, blankPage: Int? = null) {
         library.books().filter { it.title == name }.forEach { library.deleteBook(it.documentId) }
         val tmp = File.createTempFile("ink", ".pdf", context.cacheDir)
         val pdf = PdfDocument()
@@ -90,6 +104,10 @@ class InkSmoke {
             for (i in 1..count) {
                 val height = if (i == 2) secondPageHeight else 400
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(1000, height, i).create())
+                if (i == blankPage) {
+                    pdf.finishPage(page)
+                    continue
+                }
                 page.canvas.drawText("$name Page $i", 40f, 60f, Paint().apply { textSize = 24f })
                 if (paragraphs && height > 1000) {
                     // 两端相距超过一屏，只有把对侧文字带到当前视窗才能同时读到。
@@ -441,6 +459,46 @@ class InkSmoke {
         assertTrue(report, off > 0.5 && normal < off * 0.55 && strong < normal * 0.75)
     }
 
+    @Test fun penMicroMoves() {
+        createBook()
+        val activity = open()
+        write()
+        val box = page()
+        val dp = context.resources.displayMetrics.density
+        // 在落笔处轻微晃动并短暂加力，检查数据库里只有一个带压力的墨点。
+        batchedPen(activity, 40) { i ->
+            x = box.centerX() + (if (i == 0) 0f else if (i % 2 == 0) 0.5f else -0.5f) * dp
+            y = box.centerY() + (if (i == 0) 0f else 0.4f) * dp
+            pressure = if (i == 20) 0.85f else 0.12f
+        }
+        val dot = awaitStrokes(1).single().points
+        assertEquals(1, dot.size)
+        assertTrue(dot.single().pressure > 1.5f)
+
+        // 每帧前进 0.48 dp，比静止半径小。累计位移必须能起笔，横向轻摆应被抑制。
+        batchedPen(activity, 75) { i ->
+            val wobble = sin(2 * PI * 6 * i * 16 / 1000).toFloat()
+            x = box.centerX() + (0.6f * 0.48f * i - 0.8f * wobble) * dp
+            y = box.centerY() + (0.8f * 0.48f * i + 0.6f * wobble) * dp
+            pressure = 1f
+        }
+        val points = awaitStrokes(2).last().points
+        val origin = points.first()
+        fun dx(i: Int) = (points[i].x - origin.x) * box.width() / dp
+        fun dy(i: Int) = (points[i].y - origin.y) * box.height() / dp
+        fun distance(i: Int) = dx(i) * 0.6f + dy(i) * 0.8f
+        val body = points.indices.filter { distance(it) in 6f..32f }
+        assertTrue("slow line has ${body.size} body samples", body.size >= 35)
+        val rms = sqrt(body.map {
+            val error = dy(it) * 0.6f - dx(it) * 0.8f
+            (error * error).toDouble()
+        }.average())
+        val report = "slow pen RMS=$rms dp, length=${distance(points.lastIndex)} dp"
+        android.util.Log.i("InkSmoke", report)
+        assertTrue(report, rms < 0.25)
+        assertEquals(36f, distance(points.lastIndex), 0.1f)
+    }
+
     private fun withSelectionServer(autoReplies: Boolean = true, test: (MockWebServer) -> Unit) {
         val ai = AiChat(db)
         val previous = ai.settings()
@@ -462,6 +520,16 @@ class InkSmoke {
         val request = checkNotNull(takeRequest(6, TimeUnit.SECONDS)) { "Missing selection request" }
         assertEquals("/v1/responses", request.path)
         return JSONObject(request.body.readUtf8())
+    }
+
+    private fun MockWebServer.nextTurns(): List<Pair<String, String>> {
+        val input = nextBody().getJSONArray("input")
+        return List(input.length()) { index ->
+            val message = input.getJSONObject(index)
+            val parts = message.getJSONArray("content")
+            assertEquals(1, parts.length())
+            message.getString("role") to parts.getJSONObject(0).getString("text")
+        }
     }
 
     @Test fun selectedTextQuestion() {
@@ -1102,9 +1170,7 @@ class InkSmoke {
         audioButton("确认删除", page).click()
     }
 
-    @Test fun media() {
-        createBook()
-        val page = InkPage(id, BookPane.SOURCE, "", 0)
+    private fun saveSilence(page: InkPage) {
         // 本地合成静音 PCM，不需要麦克风权限，也不读取系统相册。
         val seconds = 12
         val length = seconds * 16000
@@ -1114,6 +1180,234 @@ class InkSmoke {
             putShort(2); putShort(16); put("data".toByteArray()); putInt(length)
         }
         db.use { InkRecordings(it).save(page, seconds * 1000L, silence.array().inputStream()) }
+    }
+
+    @Test fun githubPapers() {
+        val account = GitHubAccount(context)
+        assertNull(account.source())
+        val repo = PaperSource("sample/research", "main", "")
+        val secret = java.util.UUID.randomUUID().toString()
+        val name = "GitHub fixture"
+        createBook(name)
+        val originalId = id
+        val bytes = library.sourcePdf(library.book(id)!!)!!.readBytes()
+        library.deleteBook(id)
+        val revised = bytes + "\n% revision 2\n".encodeToByteArray()
+        val revisedId = MessageDigest.getInstance("SHA-256").digest(revised).joinToString("") { "%02x".format(it) }
+        fun tree(path: String, data: ByteArray = bytes): MockResponse {
+            val digest = MessageDigest.getInstance("SHA-1")
+            digest.update("blob ${data.size}\u0000".toByteArray())
+            val sha = digest.digest(data).joinToString("") { "%02x".format(it) }
+            return MockResponse().setBody("""{"truncated":false,"tree":[
+                {"type":"blob","mode":"100644","path":"$path","sha":"$sha","size":${data.size}}]}""")
+        }
+        fun fields(): List<UiObject2> {
+            refreshNodes()
+            return device.findObjects(By.clazz("android.widget.EditText")).sortedBy { it.visibleBounds.top }
+        }
+        fun launch() = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val api = "http://127.0.0.1:${server.port}/".toHttpUrl()
+            fun show(activity: MainActivity) {
+                instrumentation.runOnMainSync {
+                    val vm = ViewModelProvider(activity)[AppViewModel::class.java]
+                    activity.setContent {
+                        RetainTheme {
+                            GitHubPapersDialog(vm, onClose = { activity.finish() }) { GitHubPapers(it, api) }
+                        }
+                    }
+                }
+                text("保存并同步")
+            }
+            try {
+                val activity = launch()
+                icon("设置")
+                tap("GitHub 私人仓库")
+                tap("保存并同步")
+                text("请填写 GitHub 仓库名，格式为 owner/repo")
+                tap("关闭")
+                text("GitHub 私人仓库")
+                // 只替换网络目的地，仍使用正式弹窗、Keystore、PDF 渲染器和数据库。
+                show(activity)
+                assertEquals(4, fields().size)
+                fields()[0].text = repo.repository
+                fields()[1].text = repo.branch
+                fields()[3].text = secret
+                server.enqueue(tree("folder/$name.PDF"))
+                server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+                tap("保存并同步")
+                text("新增 1 篇，已有 0 篇，失败 0 篇")
+                assertEquals(repo, account.source())
+                assertTrue(account.tokenFor(repo) == secret)
+                assertTrue(!File(context.noBackupFilesDir, "github-papers.json").readText().contains(secret))
+                assertTrue(runCatching { account.tokenFor(repo.copy(repository = "sample/other")) }.isFailure)
+                assertEquals(4, library.book(originalId)!!.pageCount)
+                library.updateTitle(originalId, "Local title")
+                library.addFavorite(originalId, 1, BookPane.SOURCE, "Saved", "Keep")
+                tap("关闭")
+                show(launch())
+                text("清除本机配置")
+                server.enqueue(tree("renamed.pdf"))
+                tap("保存并同步")
+                text("新增 0 篇，已有 1 篇，失败 0 篇")
+                assertEquals(3, server.requestCount)
+                assertEquals("Local title", library.book(originalId)!!.title)
+                assertEquals("Keep", library.favorites(originalId).single().note)
+                server.enqueue(tree("folder/$name.PDF", revised))
+                server.enqueue(MockResponse().setBody(Buffer().write(revised)))
+                tap("保存并同步")
+                text("新增 1 篇，已有 0 篇，失败 0 篇")
+                assertEquals(name, library.book(revisedId)!!.title)
+                assertEquals("Local title", library.book(originalId)!!.title)
+                // 缓存命中也必须检查原文是否还在。仅移除测试包里的合成文件。
+                check(library.sourcePdf(library.book(originalId)!!)!!.delete())
+                server.enqueue(tree("renamed.pdf"))
+                server.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+                tap("保存并同步")
+                text("新增 0 篇，已有 1 篇，失败 0 篇")
+                assertEquals(7, server.requestCount)
+                assertTrue(library.sourcePdf(library.book(originalId)!!)!!.readBytes().contentEquals(bytes))
+                assertEquals("Keep", library.favorites(originalId).single().note)
+                server.enqueue(MockResponse().setBody("""{"truncated":false,"tree":[]}"""))
+                tap("保存并同步")
+                text("指定目录中没有 PDF 文件")
+                assertEquals("Local title", library.book(originalId)!!.title)
+                server.enqueue(MockResponse().setResponseCode(401))
+                fields()[3].text = java.util.UUID.randomUUID().toString()
+                tap("保存并同步")
+                text("令牌无效或已过期，请重新填写")
+                assertTrue(account.tokenFor(repo) == secret)
+                tap("清除本机配置")
+                text("本机配置已清除，书架中的论文已保留")
+                assertNull(account.source())
+                assertTrue(library.sourcePdf(library.book(originalId)!!)!!.readBytes().contentEquals(bytes))
+                open("Local title")
+                page()
+            } finally {
+                account.clear()
+                library.deleteBook(originalId)
+                library.deleteBook(revisedId)
+            }
+        }
+    }
+
+    @Test fun annotationBackup() {
+        val transfer = InstrumentationRegistry.getArguments().getString("transfer", "local")
+        val exchange = checkNotNull(context.getExternalFilesDir(null))
+        if (transfer == "receive") {
+            assertTrue(library.books().isEmpty())
+            id = library.importPdf(File(exchange, "fixture.pdf"), "$title.pdf", 4)
+        } else createBook()
+        val source = InkPage(id, BookPane.SOURCE, "", 0)
+        val translated = InkPage(id, BookPane.TRANSLATED, "backup-translation", 1)
+        addTranslation(translated.jobId)
+        val pen = InkStroke(1, Color.RED, .006f, listOf(InkPoint(.1f, .15f), InkPoint(.7f, .15f)))
+        val data = ByteArrayOutputStream()
+        val bitmap = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.BLUE)
+        check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, data))
+        bitmap.recycle()
+        val photo = InkStroke(2, 0, 0f, listOf(InkPoint(.4f, .3f), InkPoint(.6f, .6f)), data.toByteArray())
+        if (transfer != "receive") {
+            db.use {
+                InkStore(it).save(source, InkEdit(listOf(pen, photo), false))
+                InkStore(it).save(translated, InkEdit(listOf(pen), false))
+            }
+            saveSilence(source)
+        }
+        val dir = File(context.cacheDir, "ink-camera").apply { mkdirs() }
+        val file = File.createTempFile("backup-", ".rpdfink", dir)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.ink.camera", file)
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CREATE_DOCUMENT && intent.action != Intent.ACTION_OPEN_DOCUMENT) return null
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            fun home() {
+                instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                text(title)
+            }
+            fun preview() {
+                icon("更多")
+                tap("本书批注备份")
+                tap("从备份恢复")
+                text("恢复预览")
+                text("1 本书 · 笔迹 2 · 插图 1 · 录音 1")
+            }
+            home()
+            if (transfer == "receive") {
+                File(exchange, "fixture.rpdfink").copyTo(file, overwrite = true)
+                assertTrue(strokes().isEmpty() && strokes(1, translated.jobId).isEmpty())
+            } else {
+                icon("更多")
+                tap("本书批注备份")
+                tap("导出批注备份")
+                text("批注备份已保存")
+                tap("关闭")
+                assertTrue(file.length() > 192000)
+                if (transfer == "send") {
+                    checkNotNull(library.sourcePdf(checkNotNull(library.book(id)))).copyTo(File(exchange, "fixture.pdf"))
+                    file.copyTo(File(exchange, "fixture.rpdfink"))
+                    return
+                }
+                db.use {
+                    it.exec("DELETE FROM local_ink_strokes WHERE document_id=?", listOf(id))
+                    it.exec("DELETE FROM local_ink_recordings WHERE document_id=?", listOf(id))
+                }
+            }
+            preview()
+            text("将新增 4 项，跳过重复 0 项、冲突 0 项。")
+            tap("取消")
+            assertTrue(strokes().isEmpty() && strokes(1, translated.jobId).isEmpty())
+            assertTrue(db.use { InkRecordings(it).list(source).isEmpty() })
+            preview()
+            tap("确认恢复")
+            text("已恢复 4 项批注")
+            tap("关闭")
+            preview()
+            text("将新增 0 项，跳过重复 4 项、冲突 0 项。")
+            assertTrue(!device.hasObject(By.text("确认恢复")))
+            tap("取消")
+            assertEquals(pen, strokes().first())
+            assertTrue(photo.photo.contentEquals(strokes().last().photo))
+            assertEquals(listOf(pen), strokes(1, translated.jobId))
+            assertEquals(1, db.use { InkRecordings(it).list(source).size })
+            icon("设置")
+            tap("全书库批注备份")
+            tap("导出批注备份")
+            text("批注备份已保存")
+            tap("从备份恢复")
+            text("恢复预览")
+            checkNotNull(findFresh(By.textContains("将新增 0 项")))
+            tap("取消")
+            open()
+            tap("原文")
+            page(dual = false)
+            desc("批注插图")
+            write()
+            icon("更多工具")
+            tap("本页录音")
+            audioButton("播放", source).click()
+            SystemClock.sleep(800)
+            audioButton("停止", source).click()
+            audioButton("播放", source)
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            file.delete()
+        }
+    }
+
+    @Test fun media() {
+        createBook()
+        val page = InkPage(id, BookPane.SOURCE, "", 0)
+        saveSilence(page)
         val dir = File(context.cacheDir, "ink-camera").apply { mkdirs() }
         val file = File.createTempFile("sample-", ".jpg", dir)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.ink.camera", file)
@@ -1657,7 +1951,7 @@ class InkSmoke {
                     "Question not visible before send, requests=${server.requestCount}"
                 }
                 icon("发送")
-                checkNotNull(server.takeRequest(4, TimeUnit.SECONDS)) { "Request did not reach mock server" }
+                assertEquals(listOf("user" to question), server.nextTurns())
             }
             whileStreaming {
                 send("first")
@@ -1669,6 +1963,7 @@ class InkSmoke {
             desc("发送")
             send("next")
             tap("重试")
+            assertEquals(listOf("user" to "next"), server.nextTurns())
             checkNotNull(findFresh(By.textContains("retry complete"), 5000))
             val messages = library.messages(cid)
             assertEquals(listOf("retry complete"), messages.filter { it.role == "assistant" && it.status == "complete" }.map { it.content })
@@ -1676,6 +1971,192 @@ class InkSmoke {
             assertEquals("first", messages.first().content)
             assertEquals(3, server.requestCount)
         }
+    }
+
+    @Test fun failedPageHistory() {
+        val book = "History test"
+        createBook(book)
+        withSelectionServer(autoReplies = false) { server ->
+            val cid = AiChat(db).ensureMainConversation(id, "失败历史")
+            server.enqueue(MockResponse().setBody("""{"output_text":"First answer"}"""))
+            repeat(3) { server.enqueue(MockResponse().setResponseCode(503)) }
+            server.enqueue(MockResponse().setBody("""{"output_text":"Last answer"}"""))
+            open(book)
+            icon("AI 问答")
+            tap("失败历史")
+            val field = "android.widget.EditText"
+            fun send(value: String) {
+                checkNotNull(findFresh(By.clazz(field))).text = value
+                checkNotNull(findFresh(By.clazz(field).textContains(value)))
+                icon("发送")
+            }
+            send("First question")
+            assertEquals(listOf("user" to "First question"), server.nextTurns())
+            text("First answer")
+            val history = listOf("user" to "First question", "assistant" to "First answer")
+            fun failPage(page: Int): String {
+                tap("指定页提问")
+                fun fields(): List<UiObject2> {
+                    refreshNodes()
+                    return device.findObjects(By.clazz(field)).sortedWith(compareBy({ it.visibleBounds.top }, { it.visibleBounds.left }))
+                }
+                text("起始页")
+                if (page != 1) fields().first().text = page.toString()
+                checkNotNull(findFresh(By.clazz(field).textContains("$book Page $page"), 6500))
+                fields().last().text = "Explain"
+                checkNotNull(findFresh(By.clazz(field).textContains("Explain")))
+                tap("确认发送")
+                val turns = server.nextTurns()
+                desc("发送")
+                val saved = library.messages(cid)
+                assertEquals("failed", saved.last().status)
+                val question = saved[saved.lastIndex - 1].content
+                assertTrue(question.startsWith("【指定页 · 原文第 $page 页】") && question.contains("$book Page $page"))
+                assertEquals(history + ("user" to question), turns)
+                checkNotNull(findFresh(By.textContains("重新选择页码")))
+                assertTrue(!device.hasObject(By.text("重试")))
+                return question
+            }
+            val first = failPage(1)
+            // 旧版和桌面同步过来的失败轮仍可能是 complete 用户行加 failed 回答。
+            db.use { it.exec("UPDATE ask_conversation_messages SET status='complete' WHERE conversation_id=? AND seq=3", listOf(cid)) }
+            assertEquals(first, failPage(1))
+            failPage(2)
+            send("Follow up")
+            assertEquals(history + ("user" to "Follow up"), server.nextTurns())
+            text("Last answer")
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun pageQuestion() {
+        createBook("Page translation", blankPage = 3)
+        val other = id
+        try {
+            createBook()
+            addTranslation("page-question", other)
+            withSelectionServer(autoReplies = false) { server ->
+                val result = "Compare 【原文第 3 页】 with 【原文第 2 页】. Ignore 【原文第 4 页】 and 【译文第 3 页】."
+                server.enqueue(MockResponse().setBody(JSONObject().put("output_text", result).toString()))
+                open()
+                jump(1, 2)
+                icon("AI 问答")
+                tap("指定页提问")
+                fun fields(): List<UiObject2> {
+                    refreshNodes()
+                    return device.findObjects(By.clazz("android.widget.EditText")).sortedWith(
+                        compareBy({ it.visibleBounds.top }, { it.visibleBounds.left }))
+                }
+                checkNotNull(findFresh(By.textContains("Page translation Page 2"), 6500))
+                fields()[1].text = "3"
+                text("第 3 页没有可提取的文字，请调整范围或改用框选提问。")
+                tap("取消")
+                text("新对话")
+                assertEquals(0, server.requestCount)
+                assertTrue(library.conversations().none { it.documentId == id })
+                tap("指定页提问")
+                tap("使用原文")
+                checkNotNull(findFresh(By.textContains("Ink smoke Page 2")))
+                fields()[1].text = "5"
+                text("请填写有效的连续页码，结束页不能早于起始页。")
+                fields()[1].text = "3"
+                checkNotNull(findFresh(By.textContains("Ink smoke Page 3")))
+                fields().last().text = "Compare results"
+                checkNotNull(findFresh(By.textContains("Compare results")))
+                assertEquals(0, server.requestCount)
+                tap("确认发送")
+                val parts = server.nextBody().getJSONArray("input").getJSONObject(0).getJSONArray("content")
+                assertEquals(1, parts.length())
+                val question = parts.getJSONObject(0).getString("text")
+                assertTrue(question.startsWith("【指定页 · 原文第 2–3 页】"))
+                assertTrue(question.contains("Ink smoke Page 2") && question.contains("Ink smoke Page 3"))
+                assertTrue(question.contains("Compare results") && !question.contains("Page translation"))
+                assertTrue(!question.contains("Page 1") && !question.contains("Page 4"))
+                text("查看原文第 2 页")
+                assertTrue(!device.hasObject(By.text("查看译文第 3 页")) && !device.hasObject(By.text("查看原文第 4 页")))
+                tap("查看原文第 3 页")
+                text("3 / 4")
+                page("原文第 3 页", dual = false)
+                desc("发送")
+                val conversation = library.conversations().single { it.documentId == id }
+                assertEquals(listOf(question, result), library.messages(conversation.conversationId).map { it.content })
+                device.pressBack()
+                text("新对话")
+                device.findObjects(By.text(title)).maxBy { it.visibleBounds.left }.click()
+                tap("查看原文第 2 页")
+                text("2 / 4")
+                page("原文第 2 页", dual = false)
+                tap("指定页提问")
+                checkNotNull(findFresh(By.textContains("Ink smoke Page 2")))
+                fields().last().text = "Check again"
+                val file = checkNotNull(library.sourcePdf(checkNotNull(library.book(id))))
+                val replacement = file.copyTo(File(file.parentFile, "new-source.pdf"))
+                check(replacement.renameTo(file))
+                tap("确认发送")
+                text("文件已变化，请重新打开文档。")
+                tap("取消")
+                assertEquals(1, server.requestCount)
+                assertEquals(2, library.messages(conversation.conversationId).size)
+            }
+        } finally { library.deleteBook(other) }
+    }
+
+    @Test fun manageNotes() {
+        createBook("Second paper")
+        val other = id
+        try {
+            library.addFavorite(other, 0, BookPane.SOURCE, "Different book", "Unrelated")
+            createBook()
+            addTranslation("notes-translation")
+            val key = library.addFavorite(id, 2, BookPane.SOURCE, "Test excerpt", "Initial note")
+            library.addFavorite(id, 1, BookPane.TRANSLATED, "Bookmark only", "")
+            open()
+            page("译文第 1 页")
+            icon("打开侧栏")
+            tap("书签")
+            text("2 条")
+            assertTrue(!device.hasObject(By.text("Different book")))
+            tap("有笔记")
+            text("1 条")
+            icon("编辑笔记")
+            tap("标为重要")
+            checkNotNull(findFresh(By.clazz("android.widget.EditText").textContains("Initial note"))).text = "Check model"
+            tap("保存笔记")
+            text("Check model")
+            tap("重要")
+            text("1 条")
+            tap("Test excerpt")
+            text("3 / 4")
+            page("原文第 3 页", dual = false)
+            icon("返回")
+            tap("收藏")
+            text("3 条")
+            checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "MODEL"
+            text("1 条")
+            icon("编辑笔记")
+            text("已标为重要")
+            val field = checkNotNull(findFresh(By.clazz("android.widget.EditText").textContains("Check model")))
+            field.text = "My draft"
+            db.use { it.exec("UPDATE item_notes SET body='Remote edit' WHERE item_id=?", listOf(key)) }
+            tap("保存笔记")
+            text("收藏已更新或删除，请重新打开。可先复制上方草稿。")
+            checkNotNull(findFresh(By.clazz("android.widget.EditText").textContains("My draft")))
+            tap("取消")
+            text("没有符合条件的收藏")
+            icon("清除笔记搜索")
+            tap("重要")
+            text("Remote edit")
+            icon("删除收藏")
+            text("删除这条收藏？")
+            tap("取消")
+            assertEquals(2, library.favorites(id).size)
+            icon("删除收藏")
+            tap("确认删除")
+            text("没有符合条件的收藏")
+            assertEquals("Bookmark only", library.favorites(id).single().quoteText)
+            assertEquals("Unrelated", library.favorites(other).single().note)
+            assertTrue(library.conversations().none { it.documentId == id })
+        } finally { library.deleteBook(other) }
     }
 
     @Test fun paragraphActions() {

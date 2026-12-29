@@ -1,5 +1,9 @@
 package com.retainpdf.android
 
+import com.retainpdf.android.data.BookNotes
+import com.retainpdf.android.data.BookPane
+import com.retainpdf.android.ui.PageExcerpt
+import com.retainpdf.android.ui.QuestionPages
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -282,17 +286,27 @@ class InteropTest {
         assertEquals("highlighted words", tablet.text("SELECT quote_exact FROM item_annotations WHERE item_id = 'hl-1'"))
         assertEquals("important", tablet.text("SELECT name FROM tags WHERE tag_id = 'tag-1'"))
         assertEquals(1, tablet.count("SELECT COUNT(*) FROM item_tags WHERE item_id = ? AND tag_id = 'tag-1'", doc).toInt())
-        // 安卓改笔记正文,电脑版收。
-        tablet.exec("UPDATE item_notes SET body = 'edited on tablet' WHERE item_id = 'note-1'")
+        // 走收藏编辑的实际写入路径，核对桌面端收到的正文、重要标记及原有定位。
+        val notes = BookNotes(JdbcSql(tablet.connection))
+        val before = notes.list(doc).single()
+        assertTrue(notes.edit(before, "平板批注", important = true, now = "2026-10-01T12:00:00Z"))
         tablet.sync()
-        rustSync("pc")
+        assertEquals(0, rustSync("pc").getInt("pending"))
         val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
-        assertEquals("edited on tablet", dump.getJSONArray("item_notes").getJSONObject(0).getString("body"))
+        val saved = dump.getJSONArray("item_notes").getJSONObject(0)
+        assertEquals("平板批注", saved.getString("body"))
+        assertEquals(1, saved.getInt("important"))
+        assertEquals("quoted text", saved.getString("quote_exact"))
+        assertEquals("translated", saved.getString("pane"))
+        assertEquals(2, saved.getInt("page"))
         // 电脑版把笔记放进回收站,安卓版跟着进回收站。
+        val draft = notes.list(doc).single()
         rust("trash-note", rustRoot("pc").absolutePath, "note-1")
         rustSync("pc")
-        tablet.sync()
+        assertEquals(0, tablet.sync().pending)
         assertNotNull(tablet.text("SELECT deleted_at FROM library_items WHERE item_id = 'note-1'"))
+        assertTrue(notes.list(doc).isEmpty())
+        assertFalse(notes.edit(draft, "旧草稿", important = false, now = "2026-10-03T00:00:00Z"))
     }
 
     @Test
@@ -304,22 +318,28 @@ class InteropTest {
         tablet.sync()
         tablet.addNote("note-t1", doc, "tablet note", page = 1)
         tablet.addConversation("conv-main-t", doc)
-        tablet.addMessage("mt1", "conv-main-t", 1, "user", "question from tablet", "0001")
+        val pages = checkNotNull(QuestionPages.parse(BookPane.SOURCE, "2", "3", 3))
+        val question = PageExcerpt(pages, mapOf(2 to "样本 A", 3 to "样本 B")).question("有什么区别？")
+        tablet.addMessage("mt1", "conv-main-t", 1, "user", question, "0001")
         tablet.addMemory("mem-t1", doc, "tablet memory")
         tablet.sync()
         val got = rustSync("pc")
         assertEquals(0, got.getInt("pending"))
         val dump = JSONObject(rust("dump", rustRoot("pc").absolutePath))
         assertEquals("tablet note", dump.getJSONArray("item_notes").getJSONObject(0).getString("body"))
-        assertEquals("question from tablet", dump.getJSONArray("ask_conversation_messages").getJSONObject(0).getString("text"))
+        val received = dump.getJSONArray("ask_conversation_messages").getJSONObject(0).getString("text")
+        assertEquals(question, received)
         assertEquals("tablet memory", dump.getJSONArray("ask_memories").getJSONObject(0).getString("text"))
         assertEquals("open", dump.getJSONArray("ask_conversations").getJSONObject(0).getString("status"))
-        // 电脑版接着聊,安卓版收到新消息。
-        rust("add-message", rustRoot("pc").absolutePath, "mp2", "conv-main-t", "2", "assistant", "answer from pc", "0002")
+        // 桌面端回复同步回来，只有本轮所选栏位和页码的引用允许回跳。
+        val answer = "见【原文第 3 页】，另有【译文第 2 页】和【原文第 1 页】。"
+        rust("add-message", rustRoot("pc").absolutePath, "mp2", "conv-main-t", "2", "assistant", answer, "0002")
         rustSync("pc")
-        tablet.sync()
+        assertEquals(0, tablet.sync().pending)
         assertEquals(2, tablet.count("SELECT COUNT(*) FROM ask_conversation_messages").toInt())
-        assertEquals("answer from pc", tablet.text("SELECT text FROM ask_conversation_messages WHERE message_id = 'mp2'"))
+        val reply = checkNotNull(tablet.text("SELECT text FROM ask_conversation_messages WHERE message_id = 'mp2'"))
+        assertEquals(answer, reply)
+        assertEquals(listOf(3), QuestionPages.fromQuestion(received)?.citedIn(reply))
     }
 
     @Test

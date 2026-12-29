@@ -79,7 +79,10 @@ fun MainScreen(vm: AppViewModel) {
     var renameTarget by remember { mutableStateOf<BookRow?>(null) }
     var deleteTarget by remember { mutableStateOf<BookRow?>(null) }
     var membershipTarget by remember { mutableStateOf<BookRow?>(null) }
+    var backupTarget by remember { mutableStateOf<BackupScope?>(null) }
+    var showGitHub by remember { mutableStateOf(false) }
     var modelPicker by remember { mutableStateOf<ModelPickerRequest?>(null) }
+    var favoriteAction by remember { mutableStateOf<FavoriteAction?>(null) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val snackbar = remember { SnackbarHostState() }
@@ -117,7 +120,7 @@ fun MainScreen(vm: AppViewModel) {
         return
     }
 
-    val background = if (modelPicker == null) Modifier else {
+    val background = if (modelPicker == null && backupTarget == null && !showGitHub) Modifier else {
         Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
     }
     Box(Modifier.fillMaxSize().background(skin.bg)) {
@@ -169,16 +172,20 @@ fun MainScreen(vm: AppViewModel) {
                         onEditTitle = { renameTarget = it },
                         onDeleteBook = { deleteTarget = it },
                         onManageCollections = { membershipTarget = it },
+                        onBackup = { backupTarget = BackupScope(it.documentId, it.title) },
                     )
                     Tab.COLLECTIONS -> CollectionsScreen(vm, onOpenCollection = { collectionId ->
                         vm.updateCollectionFilter(collectionId)
                         tab = Tab.LIBRARY
                     })
-                    Tab.FAVORITES -> FavoritesScreen(vm, onOpenBook = { readerBook = ReaderRequest(it.documentId, it.pageIdx, it.pane) })
+                    Tab.FAVORITES -> FavoritesScreen(vm, onAction = { favoriteAction = it },
+                        onOpenBook = { readerBook = ReaderRequest(it.documentId, it.pageIdx, it.pane) })
                     Tab.GLOSSARIES -> GlossariesScreen(vm)
                     Tab.CONVERSATIONS -> ConversationsScreen(vm)
                     Tab.SETTINGS -> SettingsScreen(
                         vm, onBack = { tab = Tab.LIBRARY },
+                        onBackup = { backupTarget = BackupScope(null, "全书库") },
+                        onGitHub = { showGitHub = true },
                         onShowModels = { request ->
                             focus.clearFocus()
                             keyboard?.hide()
@@ -266,6 +273,9 @@ fun MainScreen(vm: AppViewModel) {
         modelPicker?.let { request ->
             ModelPickerDialog(request, onDismiss = { modelPicker = null })
         }
+        favoriteAction?.let { FavoriteActionDialog(vm, it) { favoriteAction = null } }
+        backupTarget?.let { AnnotationBackupDialog(vm, it) { backupTarget = null } }
+        if (showGitHub) GitHubPapersDialog(vm, onClose = { showGitHub = false })
     }
 
     renameTarget?.let { target ->

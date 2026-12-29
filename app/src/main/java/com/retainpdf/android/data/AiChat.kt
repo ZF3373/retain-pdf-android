@@ -6,12 +6,50 @@ import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.core.ai.AiModels
 import com.retainpdf.android.core.ai.AiProviders
 import com.retainpdf.android.core.ai.AiTurn
+import com.retainpdf.android.core.db.Sql
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 
 internal const val IMAGE_QUESTION_PREFIX = "【选区截图 · "
+
+/** 已落库的对话行，供历史组装和 JVM 请求正文测试共用。 */
+internal data class AiHistoryEntry(
+    val role: String,
+    val text: String,
+    val messageId: String,
+    val status: String,
+)
+
+/** 只把成功完成的轮次交给模型，失败或主动停止的提问仍留在界面和同步库中。 */
+internal fun buildAiHistory(
+    entries: List<AiHistoryEntry>,
+    questionId: String,
+    imagePng: ByteArray?,
+): List<AiTurn> = buildList {
+    // 旧版只给失败的回答标状态，主动停止甚至没有回答行。等到成功的回答才加入上一问。
+    var pending: AiHistoryEntry? = null
+    for (entry in entries) {
+        if (entry.messageId == questionId) {
+            check(entry.role == "user" && entry.status == "complete") { "本次问题已变化，请重新确认" }
+            add(AiTurn("user", entry.text, imagePng))
+            return@buildList
+        }
+        when (entry.role) {
+            "user" -> pending = entry.takeIf { it.status == "complete" }
+            "assistant" -> {
+                val question = pending
+                pending = null
+                if (question != null && entry.status == "complete") {
+                    add(AiTurn("user", question.text))
+                    add(AiTurn("assistant", entry.text))
+                }
+            }
+        }
+    }
+    error("本次问题已失效，请重新确认")
+}
 
 /** AI 接口设置(与电脑版一样只存本机,sync_state 不在同步范围)。 */
 data class AiSettings(
@@ -108,14 +146,14 @@ class AiChat(private val db: AppDatabase) {
         }
     }
 
-    private fun nextSeq(sql: com.retainpdf.android.core.db.Sql, conversationId: String): Long =
+    private fun nextSeq(sql: Sql, conversationId: String): Long =
         (sql.query(
             "SELECT COALESCE(MAX(seq), 0) FROM ask_conversation_messages WHERE conversation_id = ?",
             listOf(conversationId),
         ).rows[0][0] as Number).toLong() + 1
 
     private fun insertMessage(
-        sql: com.retainpdf.android.core.db.Sql,
+        sql: Sql,
         conversationId: String,
         role: String,
         text: String,
@@ -136,19 +174,25 @@ class AiChat(private val db: AppDatabase) {
         return id
     }
 
+    private fun Sql.cancelQuestion(questionId: String) {
+        exec(
+            "UPDATE ask_conversation_messages SET status = 'cancelled' WHERE message_id = ? AND role = 'user' AND status = 'complete'",
+            listOf(questionId),
+        )
+    }
+
     /** 历史消息(user/assistant)转成发给模型的轮次;失败/作废的不带。 */
     private fun history(conversationId: String, questionId: String, imagePng: ByteArray?): List<AiTurn> = db.use { sql ->
-        sql.query(
+        val entries = sql.query(
             """
-            SELECT role, text, message_id FROM ask_conversation_messages
-            WHERE conversation_id = ? AND superseded_at IS NULL AND status = 'complete' AND role IN ('user', 'assistant')
+            SELECT role, text, message_id, status FROM ask_conversation_messages
+            WHERE conversation_id = ? AND superseded_at IS NULL
             ORDER BY seq
             """.trimIndent(),
             listOf(conversationId),
-        ).rows.map { row ->
-            // 图片只附加到刚保存的问题。同步并发写入其它消息时也不能把图片绑到另一条消息上。
-            AiTurn(row[0] as String, row[1] as String, if (row[2] == questionId) imagePng else null)
-        }
+        ).rows.map { row -> AiHistoryEntry(row[0] as String, row[1] as String, row[2] as String, row[3] as String) }
+        // 图片只附加到刚保存的问题。同步并发写入其它消息时也不能把图片绑到另一条消息上。
+        buildAiHistory(entries, questionId, imagePng)
     }
 
     private fun systemPrompt(bookTitle: String?): String = buildString {
@@ -177,8 +221,8 @@ class AiChat(private val db: AppDatabase) {
         val questionId = db.use { sql ->
             sql.transaction { insertMessage(sql, conversationId, "user", question, "complete") }
         }
-        onQuestionSaved()
         return try {
+            onQuestionSaved()
             val turns = history(conversationId, questionId, imagePng)
             context.ensureActive()
             val answer: AiAnswer = client().askCancellable(systemPrompt(bookTitle), turns, onDelta)
@@ -191,6 +235,8 @@ class AiChat(private val db: AppDatabase) {
             answer.text
         } catch (e: CancellationException) {
             // 用户主动停止生成时，不要在对话里留下一个误导性的“回答失败”气泡。
+            // 仍保留问题行，但从后续模型历史中移除，避免停止后重问或改页时重复发送摘录。
+            db.use { it.cancelQuestion(questionId) }
             throw e
         } catch (e: Exception) {
             context.ensureActive()
@@ -198,6 +244,7 @@ class AiChat(private val db: AppDatabase) {
             db.use { sql ->
                 sql.transaction {
                     context.ensureActive()
+                    sql.cancelQuestion(questionId)
                     insertMessage(
                         sql, conversationId, "assistant", "", "failed",
                         errorJson = JSONObject().put("message", message).toString(),

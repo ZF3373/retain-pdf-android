@@ -33,6 +33,7 @@ import org.junit.Test
 import java.sql.DriverManager
 import java.io.ByteArrayOutputStream
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -249,6 +250,88 @@ class InkTest {
         val heavy = sampleLine(pressure = 0.85f)
         assertTrue(heavy[8].pressure > light[8].pressure * 3)
         assertTrue(light.last().pressure <= light[8].pressure)
+    }
+
+    @Test fun tremorWhilePressingKeepsADotAndDoesNotSwallowShortStrokes() {
+        val size = IntSize(500, 500)
+        for (scale in listOf(0.5f, 1f, 3f)) {
+            val start = Offset(40f, 50f) * scale
+            val dot = InkStrokeBuilder(InkBrush(), size, scale)
+            dot.add(start, 0, 0.12f)
+            for (i in 1..80) {
+                val wobble = Offset(if (i % 2 == 0) 0.5f else -0.5f, 0.4f) * scale
+                dot.add(start + wobble, i * 8L, if (i == 30) 0.8f else 0.2f, end = i == 80)
+            }
+            assertEquals("resting point count at scale=$scale", 1, dot.points.size)
+            assertEquals(start.inkPoint(size, InkBrush().pressure(0.8f)), dot.points.single())
+
+            val short = InkStrokeBuilder(InkBrush(), size, scale)
+            for (i in 0..12) short.add(start + Offset(i * 0.125f, 0f) * scale, i * 8L, null, i == 12)
+            assertTrue(short.points.size >= 3)
+            assertEquals(1.5f, (short.points.last().offset(size) - start).x / scale, 0.001f)
+        }
+        val raw = InkStrokeBuilder(InkBrush(stability = 0, flow = 100), size, 1f)
+        raw.add(Offset.Zero, 0, null)
+        raw.add(Offset(0.3f, 0f), 8, null)
+        assertEquals(0.3f, raw.points.last().offset(size).x, 0.001f)
+    }
+
+    @Test fun diagonalTremorIsReducedDuringWritingAtDifferentSampleRates() {
+        val size = IntSize(3000, 3000)
+        val along = Offset(0.6f, 0.8f)
+        val across = Offset(-along.y, along.x)
+        fun checkLine(dt: Long, scale: Float, speed: Float, amplitude: Float, maxRms: Double) {
+            val stroke = InkStrokeBuilder(InkBrush(), size, scale)
+            var squares = 0.0
+            var count = 0
+            for (time in 0L..1200L step dt) {
+                val ideal = Offset(50f, 50f) + along * (speed * time)
+                val input = ideal + across * (amplitude * sin(2 * PI * 6 * time / 1000).toFloat())
+                stroke.add(input * scale, time, null)
+                val tip = stroke.points.last().offset(size) / scale
+                assertTrue("lag at $dt ms", (tip - input).getDistance() < 3f)
+                if (time >= 200) {
+                    val error = tip - ideal
+                    val drift = error.x * across.x + error.y * across.y
+                    squares += drift * drift
+                    count++
+                }
+            }
+            val rms = sqrt(squares / count)
+            val report = "diagonal speed=$speed dt=$dt scale=$scale rms=$rms dp"
+            println(report)
+            assertTrue(report, rms < maxRms)
+        }
+        for (dt in listOf(4L, 8L, 16L)) for (scale in listOf(0.5f, 3f)) {
+            checkLine(dt, scale, speed = 0.03f, amplitude = 1f, maxRms = 0.25)
+            checkLine(dt, scale, speed = 0.8f, amplitude = 1.5f, maxRms = 0.5)
+        }
+    }
+
+    @Test fun pausingMidStrokeDoesNotScribbleAndSmallLoopsStayOpen() {
+        val size = IntSize(200, 200)
+        val stroke = InkStrokeBuilder(InkBrush(), size, 1f)
+        for (i in 0..20) stroke.add(Offset(20f + i, 50f), i * 8L, null)
+        val before = stroke.points.size
+        for (i in 1..60) {
+            stroke.add(Offset(40f, 50f + (if (i % 2 == 0) 0.35f else -0.35f)), (20 + i) * 8L, null)
+        }
+        val added = stroke.points.size - before
+        assertTrue("stationary samples added $added points", added < 12)
+        for (i in 1..16) stroke.add(Offset(40f, 50f + i), (80 + i) * 8L, null, end = i == 16)
+        assertTrue(stroke.points.any { (it.offset(size) - Offset(40f, 50f)).getDistance() < 1.5f })
+        assertEquals(66f, stroke.points.last().offset(size).y, 0.001f)
+
+        val loop = InkStrokeBuilder(InkBrush(), size, 1f)
+        val center = Offset(50f, 50f)
+        for (i in 0..32) {
+            val angle = 2 * PI * i / 32
+            val radius = Offset(cos(angle).toFloat(), sin(angle).toFloat()) * 4f
+            loop.add(center + radius, i * 8L, null, end = i == 32)
+        }
+        val offsets = loop.points.map { it.offset(size) - center }
+        assertTrue(offsets.all { it.getDistance() in 3f..5f })
+        assertTrue(offsets.minOf { it.x } < -3f && offsets.minOf { it.y } < -3f && offsets.maxOf { it.y } > 3f)
     }
 
     @Test fun caseRoundTripRetainsAllBrushParametersAndSkipsInvalidEntries() {

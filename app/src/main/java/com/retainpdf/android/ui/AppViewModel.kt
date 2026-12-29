@@ -11,6 +11,7 @@ import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.BookHighlight
 import com.retainpdf.android.data.BookHighlights
+import com.retainpdf.android.data.BookNotes
 import com.retainpdf.android.data.HighlightRect
 import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.CollectionRow
@@ -236,19 +237,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun updateFavoriteNote(id: String, note: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            library.updateFavoriteNote(id, note)
-            reload()
-        }
-    }
+    internal suspend fun editFavorite(target: FavoriteRow, body: String, important: Boolean) =
+        changeFavorite { edit(target, body, important, library.nowIso()) }
 
-    fun deleteFavorite(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            library.deleteFavorite(id)
-            reload()
+    internal suspend fun deleteFavorite(target: FavoriteRow) =
+        changeFavorite { trash(target, library.nowIso()) }
+
+    private suspend fun changeFavorite(write: BookNotes.() -> Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val changed = db.use { BookNotes(it).write() }
+            _favorites.value = library.favorites()
+            changed
         }
-    }
 
     fun saveGlossary(id: String?, name: String, sourceLang: String, targetLang: String, enabled: Boolean, entries: List<com.retainpdf.android.data.GlossaryEntry>) {
         viewModelScope.launch(Dispatchers.IO) {

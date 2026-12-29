@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 
 // 快速退出再打开同一页时，加载必须排在已提交的笔画之后。
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-private val inkIo = Dispatchers.IO.limitedParallelism(1)
+internal val inkIo = Dispatchers.IO.limitedParallelism(1)
 
 internal class ReaderInk(
     private val vm: AppViewModel,
