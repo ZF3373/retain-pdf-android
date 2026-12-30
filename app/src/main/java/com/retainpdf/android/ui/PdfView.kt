@@ -126,7 +126,9 @@ internal class PdfDocumentHolder(val file: File) : AutoCloseable {
         val opened = openedFile ?: return false
         val disk = try { Os.stat(file.absolutePath) } catch (_: ErrnoException) { return false }
         return opened.st_dev == disk.st_dev && opened.st_ino == disk.st_ino &&
-            opened.st_size == disk.st_size && opened.st_mtime == disk.st_mtime
+            opened.st_size == disk.st_size && opened.st_mtime == disk.st_mtime &&
+            (android.os.Build.VERSION.SDK_INT < 27 ||
+                (opened.st_mtim == disk.st_mtim && opened.st_ctim == disk.st_ctim))
     }
 
     suspend fun render(pageIndex: Int, widthPx: Int, thumbnail: Boolean = false): RenderedPage = withContext(Dispatchers.IO) {

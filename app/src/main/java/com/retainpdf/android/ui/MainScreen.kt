@@ -71,6 +71,7 @@ fun MainScreen(vm: AppViewModel) {
     var tab by remember { mutableStateOf(Tab.LIBRARY) }
     var readerBook by remember { mutableStateOf<ReaderRequest?>(null) }
     var search by remember(vm) { mutableStateOf(vm.searchQuery.orEmpty()) }
+    var textSearch by remember { mutableStateOf<LibraryTextSearch?>(null) }
     var renameTarget by remember { mutableStateOf<BookRow?>(null) }
     var deleteTarget by remember { mutableStateOf<BookRow?>(null) }
     var membershipTarget by remember { mutableStateOf<BookRow?>(null) }
@@ -87,7 +88,7 @@ fun MainScreen(vm: AppViewModel) {
     // 批量导入期间仍可浏览书库。其它弹窗关闭后再展示结果，避免遮住正在编辑的内容。
     val report = (localImport as? LocalImport.Complete)?.takeIf {
         renameTarget == null && deleteTarget == null && membershipTarget == null &&
-            backupTarget == null && modelPicker == null && favoriteAction == null && !showGitHub
+            backupTarget == null && modelPicker == null && favoriteAction == null && !showGitHub && textSearch == null
     }
     val syncStatus by vm.sync.status.collectAsState()
     val skin = LocalRetainColors.current
@@ -113,7 +114,7 @@ fun MainScreen(vm: AppViewModel) {
         return
     }
 
-    val background = if (modelPicker == null && backupTarget == null && !showGitHub && report == null) Modifier else {
+    val background = if (modelPicker == null && backupTarget == null && !showGitHub && report == null && textSearch == null) Modifier else {
         Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
     }
     // 把浮动栏交给列表绘制。进入聊天时不占输入区，弹窗也能盖住整条浮动栏。
@@ -181,6 +182,7 @@ fun MainScreen(vm: AppViewModel) {
                                 onDeleteBook = { deleteTarget = it },
                                 onManageCollections = { membershipTarget = it },
                                 onBackup = { backupTarget = BackupScope(it.documentId, it.title) },
+                                onSearchText = { textSearch = LibraryTextSearch(it) },
                                 onImport = openPicker.takeIf { importing == null },
                             )
                             Box(
@@ -199,7 +201,7 @@ fun MainScreen(vm: AppViewModel) {
                             dock()
                         }
                         Tab.GLOSSARIES -> GlossariesScreen(vm, dock)
-                        Tab.CONVERSATIONS -> ConversationsScreen(vm, dock)
+                        Tab.CONVERSATIONS -> ConversationsScreen(vm, dock) { readerBook = it }
                         Tab.SETTINGS, Tab.SYNC -> {
                             SettingsScreen(
                                 vm, onBack = { tab = Tab.LIBRARY },
@@ -231,6 +233,9 @@ fun MainScreen(vm: AppViewModel) {
         favoriteAction?.let { FavoriteActionDialog(vm, it) { favoriteAction = null } }
         backupTarget?.let { AnnotationBackupDialog(vm, it) { backupTarget = null } }
         if (showGitHub) GitHubPapersDialog(vm, onClose = { showGitHub = false })
+        textSearch?.let { state ->
+            LibrarySearchDialog(vm, state, onDismiss = { textSearch = null }, onOpen = { readerBook = it })
+        }
         if (report != null) ImportReportDialog(report, vm::retryFailedImports, vm::dismissImport)
     }
 

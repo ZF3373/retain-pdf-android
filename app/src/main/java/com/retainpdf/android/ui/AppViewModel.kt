@@ -9,6 +9,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.retainpdf.android.data.AppDatabase
 import com.retainpdf.android.data.AiChat
+import com.retainpdf.android.data.AiAnswerSaved
+import com.retainpdf.android.data.AddTermResult
 import com.retainpdf.android.data.AiSettings
 import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.data.BookPane
@@ -22,6 +24,7 @@ import com.retainpdf.android.data.CollectionRow
 import com.retainpdf.android.data.ConversationRow
 import com.retainpdf.android.data.FavoriteRow
 import com.retainpdf.android.data.GlossaryRow
+import com.retainpdf.android.data.GlossaryEntry
 import com.retainpdf.android.data.Library
 import com.retainpdf.android.data.MessageRow
 import com.retainpdf.android.data.readingExcerpts
@@ -311,7 +314,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             changed
         }
 
-    fun saveGlossary(id: String?, name: String, sourceLang: String, targetLang: String, enabled: Boolean, entries: List<com.retainpdf.android.data.GlossaryEntry>) {
+    fun saveGlossary(id: String?, name: String, sourceLang: String, targetLang: String, enabled: Boolean, entries: List<GlossaryEntry>) {
         viewModelScope.launch(Dispatchers.IO) {
             library.saveGlossary(id, name, sourceLang, targetLang, enabled, entries)
             reload()
@@ -325,6 +328,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             reload()
         }
     }
+
+    internal suspend fun addGlossaryEntry(glossaryId: String, entry: GlossaryEntry) =
+        withContext(Dispatchers.IO) {
+            val result = library.addGlossaryEntry(glossaryId, entry)
+            _glossaries.value = library.glossaries()
+            if (result == AddTermResult.ADDED) toast("术语已加入术语表")
+            result
+        }
 
     suspend fun messages(conversationId: String): List<MessageRow> =
         withContext(Dispatchers.IO) { library.messages(conversationId) }
@@ -387,7 +398,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal fun askAi(
         conversationId: String, documentId: String?, question: String, imagePng: ByteArray? = null,
         includePaper: Boolean = false, reader: ReaderPaper? = null,
+        reviewed: ReviewedQuestion? = null,
     ): Boolean {
+        val preview = reviewed?.preview
+        require(preview == null || (preview.documentId == documentId && preview.question() == question))
         // 先占用发送状态，避免快速连点时启动两个请求。流式文本只属于发起请求的对话。
         val request = StreamingReply(conversationId)
         if (!_reply.compareAndSet(null, request)) return false
@@ -399,12 +413,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val saved = request.copy(questionSaved = true)
                 val text = StringBuilder()
                 withContext(Dispatchers.IO) {
-                    ai.ask(conversationId, documentId, question, imagePng,
+                    val answer = ai.ask(conversationId, documentId, question, imagePng,
                         readPages = if (includePaper && documentId != null) ({ paperPages(documentId, reader) }) else null,
+                        reviewedContext = reviewed?.let { requestData ->
+                            suspend {
+                                check(requestData.preview.isCurrent(this@AppViewModel, requestData.pdf)) {
+                                    "文件已变化，请重新打开文档。"
+                                }
+                                requestData.preview.context()
+                            }
+                        },
                         onQuestionSaved = { publish(saved) },
                     ) { delta ->
                         publish(saved.copy(text = text.append(delta).toString()))
                     }
+                    if (reviewed != null) saveReviewedAnswer(conversationId, reviewed, answer)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -422,6 +445,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         aiJob = job
         job.start()
         return true
+    }
+
+    /** 回答已经提交。缓存或笔记写入失败时，不能再创建一个失败回答或撤销成功的问题。 */
+    private suspend fun saveReviewedAnswer(id: String, request: ReviewedQuestion, answer: AiAnswerSaved) {
+        val preview = request.preview
+        val snapshot = preview.snapshot(id, answer)
+        val cached = runCatching { db.citations.save(snapshot) }.isSuccess
+        var notice = if (cached) "" else "本机摘录缓存失败，无法核对引用。"
+        if (request.saveNote) {
+            notice += try {
+                when {
+                    !isReadingNote(answer.text) -> "回答未包含完整的五部分，未保存笔记。"
+                    !preview.isCurrent(this, request.pdf) -> "文件已变化，未保存笔记。"
+                    else -> {
+                        val pages = preview.passages.map { it.page }.distinct().sorted()
+                        library.addFavorite(preview.documentId, preview.passages.first().page - 1, preview.pane,
+                            "精读笔记 · ${preview.pane.label}第 ${pages.joinToString("、")} 页", answer.text)
+                        reload()
+                        "已保存精读笔记"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "笔记保存失败，回答已保留在对话中。"
+            }
+        }
+        if (notice.isNotEmpty()) toast(notice)
     }
 
     /** 停止当前流式回答，保留已经发送的问题，方便用户修改后继续问。 */

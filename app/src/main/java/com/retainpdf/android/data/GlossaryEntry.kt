@@ -1,5 +1,6 @@
 package com.retainpdf.android.data
 
+import com.retainpdf.android.core.db.Sql
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -10,7 +11,7 @@ data class GlossaryEntry(
     val note: String,
     private val original: String? = null,
 ) {
-    private fun toJson(): JSONObject {
+    internal fun toJson(): JSONObject {
         val entry = original?.let { JSONObject(it) } ?: JSONObject()
             .put("level", "preferred").put("match_mode", "exact").put("context", "")
         return entry.put("source", source).put("target", target).put("note", note)
@@ -33,4 +34,19 @@ data class GlossaryEntry(
         fun encode(entries: List<GlossaryEntry>): String =
             JSONArray().apply { entries.forEach { put(it.toJson()) } }.toString()
     }
+}
+
+internal enum class AddTermResult { ADDED, DUPLICATE, UNAVAILABLE }
+
+/** 同步可能先于保存完成。锁内读取最新数组，只追加新对象，保留旧词条的缺省字段和桌面规则。 */
+internal fun Sql.appendGlossaryEntry(id: String, entry: GlossaryEntry, now: String): AddTermResult = transaction {
+    require(entry.source.isNotBlank() && entry.target.isNotBlank() && entry.note.isNotBlank())
+    val raw = query("SELECT entries_json FROM glossaries WHERE glossary_id = ?", listOf(id))
+        .rows.singleOrNull()?.firstOrNull() as? String ?: return@transaction AddTermResult.UNAVAILABLE
+    val entries = GlossaryEntry.decode(raw) ?: return@transaction AddTermResult.UNAVAILABLE
+    if (entries.any { it.source.trim() == entry.source.trim() }) return@transaction AddTermResult.DUPLICATE
+    val json = JSONArray(raw).put(entry.toJson())
+    exec("UPDATE glossaries SET entries_json = ?, updated_at = ? WHERE glossary_id = ?",
+        listOf(json.toString(), now, id))
+    AddTermResult.ADDED
 }

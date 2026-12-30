@@ -65,6 +65,7 @@ import com.retainpdf.android.data.BookHighlight
 import com.retainpdf.android.data.ConversationRow
 import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.TranslationPdf
+import com.retainpdf.android.data.pdfVersion
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +77,9 @@ import java.io.File
 private val ReaderWideWidth = 750.dp
 private val InkRailWidth = 60.dp
 
-internal data class ReaderRequest(val documentId: String, val page: Int? = null, val pane: BookPane? = null)
+internal data class ReaderRequest(
+    val documentId: String, val page: Int? = null, val pane: BookPane? = null, val indexedVersion: String? = null,
+)
 
 private enum class ReaderPanel { SIDEBAR, AI }
 private enum class ReaderSidebarTab(val label: String) {
@@ -130,6 +133,14 @@ private fun ReaderDocument(
                 val translation = vm.translatedPdf(id)
                 translated = open(translation?.file, "译文")
                 val pages = ReaderPages(source?.pageCount ?: 0, translated?.pageCount ?: 0)
+                if (request.indexedVersion != null) {
+                    val target = if (request.pane == BookPane.SOURCE) source else translated
+                    val valid = target != null && target.matchesDiskFile() &&
+                        runCatching { target.file.pdfVersion() }.getOrNull() == request.indexedVersion &&
+                        request.page != null && request.page in 0 until target.pageCount
+                    if (!valid) return@withContext OpenBook(book, null, null, null, ReaderMode.SOURCE,
+                        ReaderPosition(), "文件已变化，请返回书库重新搜索。")
+                }
                 val savedMode = preferences.getString("$id.mode", null)
                 val preferred = request.pane?.let { ReaderMode.single(it) }
                     ?: ReaderMode.entries.find { it.name == savedMode }
@@ -208,6 +219,8 @@ private fun ReaderContent(
     var selecting by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<PdfSelection?>(null) }
     var questionPage by remember { mutableStateOf<Pair<BookPane, Int>?>(null) }
+    var fullTextQuestion by remember { mutableStateOf(false) }
+    var audit by remember { mutableStateOf<CitationReview?>(null) }
     var sidebarTab by remember { mutableStateOf(ReaderSidebarTab.SEARCH) }
     var sidebarQuery by remember { mutableStateOf("") }
     val search = remember(mode, sidebarQuery.trim()) { ReaderSearch() }
@@ -366,9 +379,10 @@ private fun ReaderContent(
                 }
             }
         }
+        val paper = ReaderPaper(documentId, currentPage + 1, mode, source, translated)
         val aiPane: @Composable () -> Unit = {
-            val paper = ReaderPaper(documentId, currentPage + 1, mode, source, translated)
             AiConversationPane(vm, paper, book, conversationId, { conversationId = it },
+                onAskFullText = { fullTextQuestion = true }, onAudit = { audit = it },
                 onAskPages = {
                     val available = pages.panes(mode, currentPage)
                     val pane = if (BookPane.SOURCE in available) BookPane.SOURCE else BookPane.TRANSLATED
@@ -575,6 +589,16 @@ private fun ReaderContent(
         }
         // 进入框选时再注册，优先于横屏右侧已打开的对话处理返回。
         if (selecting) BackHandler { selecting = false }
+        audit?.let { review ->
+            CitationAuditDialog(vm, review, paper, { jumpToPage(checkNotNull(it.page), it.pane) }) { audit = null }
+        }
+        if (fullTextQuestion) {
+            FullTextQuestionDialog(vm, documentId, book, browser, mode, onDismiss = { fullTextQuestion = false }) { id ->
+                fullTextQuestion = false
+                conversationId = id
+                ink.clearTemporary()
+            }
+        }
         questionPage?.let { (pane, page) ->
             PageQuestionDialog(vm, documentId, book, source, translated, pane, page,
                 onDismiss = { questionPage = null }) { id ->
@@ -638,6 +662,7 @@ private fun ReaderModes(mode: ReaderMode, pages: ReaderPages, onSelect: (ReaderM
 private fun AiConversationPane(
     vm: AppViewModel, paper: ReaderPaper, book: BookRow?, openId: String?,
     onOpen: (String?) -> Unit, onAskPages: () -> Unit, onJump: (Int, BookPane) -> Unit, onBack: () -> Unit,
+    onAskFullText: () -> Unit, onAudit: (CitationReview) -> Unit,
 ) {
     val conversations by vm.conversations.collectAsState()
     val settings by vm.aiSettings.collectAsState()
@@ -648,7 +673,9 @@ private fun AiConversationPane(
     val current = bookConversations.firstOrNull { it.conversationId == openId }
     if (current != null) {
         ChatPane(vm, current, settings.ready, onBack = { onOpen(null) }, reader = paper,
-            onAskPages = onAskPages.takeIf { current.status == "open" }, onJump = onJump)
+            onAskFullText = onAskFullText.takeIf { current.status == "open" },
+            onAskPages = onAskPages.takeIf { current.status == "open" }, onJump = onJump,
+            onAudit = onAudit, onOpen = { onJump(checkNotNull(it.page), checkNotNull(it.pane)) })
         return
     }
     Box(modifier = Modifier.fillMaxSize()) {
@@ -657,7 +684,10 @@ private fun AiConversationPane(
             Column(Modifier.fillMaxSize()) {
                 TopAppBar(title = { Text("AI 问答", color = skin.ink, maxLines = 1) },
                     navigationIcon = { RetainIconButton(RetainIcons.Back, "返回", onClick = onBack) },
-                    actions = { RetainChip("指定页提问", selected = false, onClick = onAskPages) },
+                    actions = {
+                        RetainChip("全文提问", selected = false, onClick = onAskFullText)
+                        RetainChip("指定页提问", selected = false, onClick = onAskPages)
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = skin.paper,
                         navigationIconContentColor = skin.ink, titleContentColor = skin.ink))
                 if (bookConversations.isEmpty()) {

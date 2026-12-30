@@ -108,6 +108,8 @@ try {
     Invoke-InkTests -Methods localPdfImport,librarySelection
     Invoke-InkTests -Methods readerOutline,readerScannedPages,readerSearch
     Invoke-InkTests -Methods readerImmersive,readerLinks,readerSummary,readerSummarySkins
+    Invoke-InkTests -Methods fullTextCache,libraryFullText,fullTextQuestion
+    Invoke-InkTests -Methods fullTextCitationSnapshot,fullTextReadingNote,fullTextFailureAndStop,termDefinition
     Invoke-InkTests -Methods libraryThumbnails,input,penDynamics,penStability,penMicroMoves,batchedPenPressure,penPressureDirections,continuousPen,isolation,twoFingerScroll,twoFingerFling,twoFingerAcrossColumns,zoomedScroll,pinchAndRotate,penZoom,workspace,tabPositions,media,landscapeAiPanel,landscapeAiModeSwitch,streamingMarkdown,streamingMath,selectedTextQuestion,selectedFormulaQuestion,selectionCancelAndInk,linkedReading,linkedUnequalHeights,linkedParagraphs,linkedDistantParagraphs,linkedSplitParagraphs,paragraphActions,stopAndRetryStream,syncedHighlights,translationHighlightGuards,persistentHighlights,manageNotes,pageQuestion,readerPaperContext,paperContextScope,failedPageHistory,annotationBackup,githubPapers,githubDrive
     if ($SilentRecording) { Invoke-InkTests -Methods recording }
     Invoke-InkTests -Methods reopen

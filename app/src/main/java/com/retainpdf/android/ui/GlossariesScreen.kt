@@ -128,6 +128,12 @@ private fun GlossaryEditor(
                             entries = entries.filterIndexed { i, _ -> i != index }
                         }, tone = RetainTone.DANGER)
                     }
+                    RetainField(
+                        value = entry.note,
+                        onValueChange = { value -> entries = entries.toMutableList().also { it[index] = entry.copy(note = value) } },
+                        label = "原句或备注", modifier = Modifier.fillMaxWidth(), maxLines = 4,
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
                 RetainChip("加一条", selected = false, icon = RetainIcons.Plus, onClick = { entries = entries + GlossaryEntry("", "", "") })
         }

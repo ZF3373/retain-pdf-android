@@ -27,6 +27,8 @@ internal fun String.joinPdfLines(): String = replace(cjkWrap, "").replace(wordWr
     if (it.value.startsWith('-')) "-" else ""
 }.replace(singleBreak, " ")
 
+internal fun String.unwrapPdfWords(): String = replace(cjkWrap, "").replace(wordWrap, "")
+
 // 三种读法共用原文偏移。跨行拼接、去掉行尾连字符后仍能定位到同一组字形。
 internal fun pdfMatches(text: String, query: String, limit: Int = MAX_HITS): List<PdfMatch> {
     val needle = query.replace(spaces, " ").trim()

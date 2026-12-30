@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -95,6 +96,7 @@ fun RetainDialog(
     dismissEnabled: Boolean = true,
     closeOnConfirm: Boolean = true,
     confirmTone: RetainTone = RetainTone.SOLID,
+    maxWidth: Dp = 560.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val skin = LocalRetainColors.current
@@ -140,7 +142,7 @@ fun RetainDialog(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     Modifier
-                        .widthIn(min = 300.dp, max = 560.dp)
+                        .widthIn(min = 300.dp, max = maxWidth)
                         .padding(24.dp)
                         .shadow(12.dp, MaterialTheme.shapes.extraLarge)
                         .clip(MaterialTheme.shapes.extraLarge)

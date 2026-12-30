@@ -1,6 +1,9 @@
 package com.retainpdf.android
 
 import com.retainpdf.android.data.GlossaryEntry
+import com.retainpdf.android.data.AddTermResult
+import com.retainpdf.android.data.appendGlossaryEntry
+import java.sql.DriverManager
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -37,5 +40,35 @@ class GlossaryEntryTest {
         val result = JSONArray(GlossaryEntry.encode(listOf(GlossaryEntry("book", "书", "")))).getJSONObject(0)
         assertEquals("preferred", result.getString("level"))
         assertEquals("exact", result.getString("match_mode"))
+    }
+
+    @Test fun appendReadsLatestEntriesAndNeverReplacesAnExistingTerm() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val sql = JdbcSql(connection)
+            sql.exec("CREATE TABLE glossaries(glossary_id TEXT, entries_json TEXT, updated_at TEXT)")
+            val latest = """[{"source":"old","custom":{"pattern":12},"context":"desktop"}]"""
+            sql.exec("INSERT INTO glossaries VALUES ('a', ?, 'before'), ('b','[]','before')", listOf(latest))
+            val new = GlossaryEntry("test", "释义", "原句")
+            assertEquals(AddTermResult.ADDED, sql.appendGlossaryEntry("a", new, "now"))
+            val raw = sql.query("SELECT entries_json FROM glossaries WHERE glossary_id = 'a'").rows.single()[0] as String
+            assertEquals(JSONArray(latest).getJSONObject(0).keySet(), JSONArray(raw).getJSONObject(0).keySet())
+            assertEquals(12, JSONArray(raw).getJSONObject(0).getJSONObject("custom").getInt("pattern"))
+            assertEquals("原句", JSONArray(raw).getJSONObject(1).getString("note"))
+            assertEquals(AddTermResult.DUPLICATE, sql.appendGlossaryEntry("a", new.copy(source = "old"), "new"))
+            assertEquals(listOf(listOf(raw, "now"), listOf("[]", "before")),
+                sql.query("SELECT entries_json, updated_at FROM glossaries ORDER BY glossary_id").rows)
+        }
+    }
+
+    @Test fun deletedAndUnsupportedGlossariesStayUntouched() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { connection ->
+            val sql = JdbcSql(connection)
+            sql.exec("CREATE TABLE glossaries(glossary_id TEXT, entries_json TEXT, updated_at TEXT)")
+            sql.exec("INSERT INTO glossaries VALUES ('a', '[42]', 'before')")
+            val new = GlossaryEntry("test", "释义", "原句")
+            assertEquals(AddTermResult.UNAVAILABLE, sql.appendGlossaryEntry("b", new, "now"))
+            assertEquals(AddTermResult.UNAVAILABLE, sql.appendGlossaryEntry("a", new, "now"))
+            assertEquals(listOf(listOf("a", "[42]", "before")), sql.query("SELECT * FROM glossaries").rows)
+        }
     }
 }

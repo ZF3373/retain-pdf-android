@@ -329,6 +329,8 @@ class Library(private val db: AppDatabase) {
         for (uploadId in uploadIds) File(File(db.dataRoot, "uploads"), uploadId).deleteRecursively()
         File(File(db.dataRoot, "documents"), documentId).deleteRecursively()
         db.thumbnails.remove(documentId)
+        db.fullText.remove(documentId)
+        db.citations.removeDocument(documentId)
     }
 
     // ---------------------------------------------------------------- 合集
@@ -428,6 +430,9 @@ class Library(private val db: AppDatabase) {
     fun deleteGlossary(glossaryId: String) {
         db.use { sql -> sql.exec("DELETE FROM glossaries WHERE glossary_id = ?", listOf(glossaryId)) }
     }
+
+    internal fun addGlossaryEntry(glossaryId: String, entry: GlossaryEntry): AddTermResult =
+        db.use { it.appendGlossaryEntry(glossaryId, entry, nowIso()) }
 
     // ---------------------------------------------------------------- AI 对话(只读展示,同步自电脑版)
 

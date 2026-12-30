@@ -124,6 +124,7 @@ fun LibraryScreen(
     onDeleteBook: (BookRow) -> Unit,
     onManageCollections: (BookRow) -> Unit,
     onBackup: (BookRow) -> Unit,
+    onSearchText: (List<BookRow>) -> Unit,
     onImport: (() -> Unit)? = null,
 ) {
     val books by vm.books.collectAsState()
@@ -174,9 +175,10 @@ fun LibraryScreen(
         Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 16.dp else RetainSize.page)) {
             if (selected == null) {
                 LibraryToolbar(vm, sorted.size, stacked, sortMode, { sortMode = it }, viewMode, { viewMode = it },
-                    onSelect = { selection = emptySet() })
+                    onSelect = { selection = emptySet() }, onSearchText = { onSearchText(sorted) })
             } else {
-                SelectionToolbar(vm, selected, visibleIds, stacked, onSelect = { selection = it })
+                SelectionToolbar(vm, selected, visibleIds, stacked, onSelect = { selection = it },
+                    onSearchText = { onSearchText(sorted.filter { it.documentId in selected }) })
             }
             HorizontalDivider(color = skin.line.fade(0.6f), thickness = 1.dp)
 
@@ -259,6 +261,7 @@ private fun LibraryToolbar(
     viewMode: String,
     onViewChange: (String) -> Unit,
     onSelect: () -> Unit,
+    onSearchText: () -> Unit,
 ) {
     val skin = LocalRetainColors.current
     val title: @Composable () -> Unit = {
@@ -274,6 +277,7 @@ private fun LibraryToolbar(
                 }
             }
             if (stacked) Spacer(Modifier.weight(1f)) else Spacer(Modifier.width(12.dp))
+            RetainIconButton(RetainIcons.Search, "全文搜索", onSearchText)
             if (count > 0) RetainChip("多选", selected = false, onClick = onSelect)
         }
     }
@@ -311,6 +315,7 @@ private fun ShelfToolbarLayout(stacked: Boolean, title: @Composable () -> Unit, 
 private fun SelectionToolbar(
     vm: AppViewModel, selected: Set<String>, visible: Set<String>, stacked: Boolean,
     onSelect: (Set<String>?) -> Unit,
+    onSearchText: () -> Unit,
 ) {
     val skin = LocalRetainColors.current
     val collections by vm.collections.collectAsState()
@@ -322,6 +327,7 @@ private fun SelectionToolbar(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("已选 ${selected.size} 本", color = skin.ink, fontWeight = FontWeight.SemiBold)
             if (stacked) Spacer(Modifier.weight(1f))
+            RetainIconButton(RetainIcons.Search, "全文搜索", onSearchText, enabled = selected.isNotEmpty())
             val all = selected == visible
             RetainChip(if (all) "清空" else "全选", false, { onSelect(if (all) emptySet() else visible) })
             RetainChip("取消", false, { onSelect(null) })

@@ -18,6 +18,8 @@ import java.io.File
 class AppDatabase private constructor(context: Context) {
     val dataRoot: File = File(context.filesDir, "data").apply { mkdirs() }
     internal val thumbnails = BookThumbnails(dataRoot, context.cacheDir)
+    internal val fullText = FullTextCache(context.cacheDir)
+    internal val citations = CitationStore(context.cacheDir)
     val dbFile: File = File(dataRoot, "db/jobs.db")
     private val lock = Any()
     private val database: SQLiteDatabase

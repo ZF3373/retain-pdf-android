@@ -48,6 +48,8 @@ import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AppDatabase
 import com.retainpdf.android.data.BookHighlights
 import com.retainpdf.android.data.BookPane
+import com.retainpdf.android.data.audit
+import com.retainpdf.android.data.GlossaryEntry
 import com.retainpdf.android.data.GitHubAccount
 import com.retainpdf.android.data.InkEdit
 import com.retainpdf.android.data.InkPage
@@ -65,6 +67,7 @@ import com.retainpdf.android.ui.PdfDocumentHolder
 import com.retainpdf.android.ui.readLinks
 import com.retainpdf.android.ui.readOutline
 import com.retainpdf.android.ui.searchPdf
+import com.retainpdf.android.ui.indexed
 import com.retainpdf.android.ui.RetainTheme
 import com.retainpdf.android.ui.RetainSkins
 import com.retainpdf.android.ui.SkinState
@@ -1143,7 +1146,11 @@ class InkSmoke {
         assertEquals(36f, distance(points.lastIndex), 0.1f)
     }
 
-    private fun withSelectionServer(autoReplies: Boolean = true, test: (MockWebServer) -> Unit) {
+    private fun withSelectionServer(
+        autoReplies: Boolean = true,
+        replyTexts: List<String> = listOf("Selection answer 1", "Selection answer 2"),
+        test: (MockWebServer) -> Unit,
+    ) {
         val ai = AiChat(db)
         val previous = ai.settings()
         check(!previous.hasKey)
@@ -1151,7 +1158,7 @@ class InkSmoke {
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             try {
                 ai.saveSettings("custom", "http://127.0.0.1:${server.port}/v1", "test", AiProviders.PROTOCOL_RESPONSES, "unused")
-                if (autoReplies) for (i in 1..2) server.enqueue(MockResponse().setBody("""{"output_text":"Selection answer $i"}"""))
+                if (autoReplies) for (reply in replyTexts) server.enqueue(MockResponse().setBody(JSONObject().put("output_text", reply).toString()))
                 test(server)
             } finally {
                 ai.saveSettings(previous.provider, previous.baseUrl, previous.model, previous.protocol, null)
@@ -2869,6 +2876,357 @@ class InkSmoke {
         }
     }
 
+    @Test fun fullTextCache() {
+        openLibrary()
+        createBook("Scanned local", scanned = true)
+        val other = id
+        try {
+            createBook("Index sample", blankPage = 2, repeated = true)
+            val file = checkNotNull(library.sourcePdf(checkNotNull(library.book(id))))
+            val second = checkNotNull(library.sourcePdf(checkNotNull(library.book(other))))
+            val progress = mutableListOf<Int>()
+            fun read() = runBlocking {
+                db.fullText.indexed(id, BookPane.SOURCE, file, { n, _ -> progress += n }) { index, _, job ->
+                    index.coverage().missing to index.search("Index sample", 10, job).map { it.page }
+                }
+            }
+            assertEquals(listOf(2) to listOf(1, 3, 4), read())
+            assertEquals(listOf(1, 2, 3, 4), progress)
+            progress.clear()
+            assertEquals(listOf(2) to listOf(1, 3, 4), read())
+            assertTrue(progress.isEmpty())
+            val replacement = second.copyTo(File(file.parentFile, "replace-index.pdf"))
+            check(replacement.renameTo(file))
+            assertEquals((1..4).toList() to emptyList<Int>(), read())
+            assertEquals(4, progress.size)
+            assertTrue(db.fullText.clear())
+            val cancelled = runCatching {
+                runBlocking {
+                    db.fullText.indexed(id, BookPane.SOURCE, file, { n, _ ->
+                        if (n == 2) throw kotlinx.coroutines.CancellationException()
+                    }) { _, _, _ -> error("Partial index was opened") }
+                }
+            }
+            assertTrue(cancelled.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            read()
+            assertEquals(8, progress.size)
+        } finally {
+            library.deleteBook(id)
+            library.deleteBook(other)
+        }
+    }
+
+    @Test fun libraryFullText() {
+        val names = listOf("IndexKit A", "IndexKit B")
+        val ids = names.map { createBook(it, secondPageHeight = 3500); id }
+        try {
+            openLibrary()
+            checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "IndexKit"
+            text("2")
+            tap("多选")
+            tap(names[0])
+            text("已选 1 本")
+            icon("全文搜索")
+            text("当前范围 · 1 本")
+            checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "Page 2"
+            tap("搜索")
+            text("找到 1 本书 · 1 个匹配页")
+            text("IndexKit A Page 2")
+            assertNull(findFresh(By.textContains("IndexKit B"), 200))
+            tap("关闭")
+            tap("取消")
+            icon("全文搜索")
+            text("当前范围 · 2 本")
+            tap("建立索引")
+            text("已检查 2 本书")
+            checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "Page 2"
+            tap("搜索")
+            text("找到 2 本书 · 2 个匹配页")
+            tap("原文第 2 页")
+            text("2 / 4")
+            page("原文第 2 页", dual = false)
+            device.pressBack()
+            text("找到 2 本书 · 2 个匹配页")
+            tap("清除索引")
+            tap("清除")
+            text("已清除本机全文索引")
+            assertTrue(ids.all { library.book(it) != null })
+        } finally { ids.forEach(library::deleteBook) }
+    }
+
+    @Test fun fullTextQuestion() {
+        createBook("Other version")
+        val other = id
+        try {
+            createBook(outline = true)
+            addTranslation("full-text-question", other)
+            withSelectionServer { server ->
+                open()
+                openReaderAi()
+                tap("全文提问")
+                tap("使用原文")
+                tap("选择章节")
+                tap("Methods")
+                text("Methods · 第 2–3 页")
+                checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "Page"
+                tap("查找摘录")
+                text("发送预览 · 2 段")
+                tap("移除")
+                text("发送预览 · 1 段")
+                assertEquals(0, server.requestCount)
+                tap("确认发送")
+                val question = server.nextTurns().single().second
+                assertTrue(question.contains("【原文第 3 页】") && question.contains("Ink smoke Page 3"))
+                assertTrue(listOf("Other version", "Page 1", "Page 2", "Page 4", "当前论文参考资料").none { it in question })
+                text("Selection answer 1")
+                val saved = library.messages(library.conversations().single { it.documentId == id }.conversationId)
+                assertEquals("【全文提问 · 原文第 3 页】\nPage", saved.first().content)
+                assertEquals(2, saved.size)
+                icon("全文提问")
+                tap("使用原文")
+                checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "Page"
+                tap("查找摘录")
+                text("发送预览 · 4 段")
+                tap("使用译文")
+                text("查找摘录")
+                tap("查找摘录")
+                text("发送预览 · 4 段")
+                val translated = checkNotNull(library.sourcePdf(checkNotNull(library.book(other))))
+                check(translated.copyTo(File(translated.parentFile, "new-version.pdf")).renameTo(translated))
+                tap("确认发送")
+                text("文件已变化，请重新打开文档。")
+                tap("取消")
+                desc("发送")
+                assertEquals(1, server.requestCount)
+                assertEquals(saved, library.messages(library.conversations().single { it.documentId == id }.conversationId))
+            }
+        } finally {
+            library.deleteBook(id)
+            library.deleteBook(other)
+        }
+    }
+
+    private fun awaitNoteChat() {
+        checkNotNull(findFresh(By.desc("发送"), 10000)) { "Note conversation did not finish loading" }
+    }
+
+    // 五个 Markdown 小节和回答后的引用区在窄屏上可能超过一屏。
+    private fun revealAnswerAction(label: String) {
+        awaitNoteChat()
+        if (findFresh(By.text(label), 1500) != null) return
+        val field = checkNotNull(findFresh(By.clazz("android.widget.EditText"))).visibleBounds
+        val x = field.centerX()
+        device.swipe(x, field.top - 60, x, field.top / 3, 25)
+        text(label)
+    }
+
+    private fun previewPages(pane: String = "原文", inChat: Boolean = false) {
+        if (inChat) icon("全文提问") else tap("全文提问")
+        tap("使用$pane")
+        checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "Page"
+        tap("查找摘录")
+        text("发送预览 · 4 段")
+    }
+
+    @Test fun fullTextCitationSnapshot() {
+        val name = "Citation sample"
+        createBook(name, secondPageHeight = 3000)
+        val result = "依据【原文第 2 页】与【原文第 1 页】【译文第 2 页】"
+        try {
+            withSelectionServer(replyTexts = listOf(result)) { server ->
+                open(name)
+                openReaderAi()
+                previewPages()
+                tap("移除")
+                text("发送预览 · 3 段")
+                tap("确认发送")
+                val request = server.nextTurns().single().second
+                text("核对引用")
+                val conversation = library.conversations().single { it.documentId == id }
+                val saved = library.messages(conversation.conversationId)
+                val answer = saved.last()
+                val snapshot = checkNotNull(db.citations.read(answer.messageId))
+                assertTrue(snapshot.matches(conversation, saved.first(), answer))
+                assertEquals(listOf(2, 3, 4), snapshot.passages.map { it.page })
+                assertTrue(!request.contains("$name Page 1") && snapshot.passages.all { request.contains("> " + it.text) })
+                assertEquals(1, snapshot.audit(answer.content).count { it.evidence.isNotEmpty() })
+                text("《$name》")
+                text("原文第 1 页 · 本轮未发送，无法核对")
+                text("译文第 2 页 · 本轮未发送，无法核对")
+                assertTrue(!device.hasObject(By.text("查看原文第 1 页")))
+                tap("核对引用")
+                text("回答与引用核对")
+                text("$name Page 2")
+                tap("跳至原文第 2 页")
+                text("2 / 4")
+                page("原文第 2 页")
+                tap("返回原处")
+                text("1 / 4")
+                if (device.displayHeight > device.displayWidth) openReaderAi()
+                tap("核对引用")
+                text("跳至原文第 2 页")
+                val file = checkNotNull(library.sourcePdf(checkNotNull(library.book(id))))
+                check(file.copyTo(File(file.parentFile, "version.pdf")).renameTo(file))
+                tap("跳至原文第 2 页")
+                text("文件已变化或不可用，仅可核对已发送摘录。")
+                assertTrue(!device.hasObject(By.text("跳至原文第 2 页")))
+                tap("关闭")
+                // 窄屏的问答面板会遮住页码，核对阅读器真实保存的页位。
+                text("核对引用")
+                assertEquals(0, context.getSharedPreferences("reader", 0).getInt("$id.page", -1))
+                // 同步编辑同一条回答后，快照立即失效，不能从上一个问题推断证据。
+                db.use { it.exec("UPDATE ask_conversation_messages SET text=? WHERE message_id=?",
+                    listOf("edited 【原文第 2 页】", answer.messageId)) }
+                tap("核对引用")
+                text("本机没有与此回答匹配的摘录，无法核对或跳转。")
+                assertEquals(1, server.requestCount)
+                AiChat(db).deleteConversation(conversation.conversationId)
+                assertNull(db.citations.read(answer.messageId))
+            }
+        } finally { library.deleteBook(id) }
+    }
+
+    @Test fun fullTextReadingNote() {
+        createBook("Translated research", secondPageHeight = 3000)
+        val other = id
+        try {
+            val name = "Reading note"
+            createBook(name)
+            addTranslation("full-text-note", other)
+            // 聊天卡片与文档页签同时可见，用独立的对话标题定位。
+            val chatTitle = "Review saved evidence"
+            AiChat(db).ensureMainConversation(id, chatTitle)
+            val note = "## 研究问题\n问题\n## 方法\n方法描述\n## 实验\n未提供\n## 结论\n结果【译文第 2 页】\n## 局限\n未提供"
+            withSelectionServer(replyTexts = listOf(note)) { server ->
+                open(name)
+                openReaderAi()
+                previewPages("译文")
+                tap("移除")
+                text("发送预览 · 3 段")
+                assertEquals(0, server.requestCount)
+                tap("生成精读笔记")
+                val request = server.nextTurns().single().second
+                assertTrue(request.contains("【精读笔记】") && request.contains("Translated research Page 2"))
+                assertTrue(!request.contains("Page 1") && !request.contains(name))
+                for (heading in listOf("研究问题", "方法", "实验", "结论", "局限")) {
+                    assertTrue(request.contains("## $heading"))
+                }
+                awaitNoteChat()
+                val saved = library.favorites(id).single()
+                assertEquals(1, saved.pageIdx)
+                assertEquals(BookPane.TRANSLATED, saved.pane)
+                assertEquals("精读笔记 · 译文第 2、3、4 页", saved.quoteText)
+                assertEquals(note, saved.note)
+                val chat = library.conversations().single { it.documentId == id }
+                val messages = library.messages(chat.conversationId)
+                assertEquals(2, messages.size)
+                assertTrue(!messages.first().content.contains("Translated research"))
+                val answer = messages.last()
+                assertEquals(note, answer.content)
+                assertNotEquals(null, db.citations.read(answer.messageId))
+                if (device.displayWidth > device.displayHeight) {
+                    openLibrary()
+                    tap("AI 问答")
+                    tap(chatTitle)
+                    revealAnswerAction("查看译文第 2 页")
+                    tap("查看译文第 2 页")
+                    text("2 / 4")
+                    page("译文第 2 页", dual = false)
+                }
+                openLibrary()
+                icon("全文搜索")
+                tap("清除引用摘录")
+                tap("清除")
+                text("已清除本机引用摘录")
+                assertNull(db.citations.read(answer.messageId))
+                assertEquals(messages, library.messages(chat.conversationId))
+                assertEquals(note, library.favorites(id).single().note)
+                open(name)
+                openReaderAi()
+                text("新对话")
+                tap(chatTitle)
+                revealAnswerAction("本机没有与此回答匹配的摘录，无法核对或跳转。")
+                assertTrue(!device.hasObject(By.text("查看译文第 2 页")))
+                assertEquals(1, server.requestCount)
+            }
+        } finally {
+            library.deleteBook(id)
+            library.deleteBook(other)
+        }
+    }
+
+    @Test fun fullTextFailureAndStop() {
+        val name = "Stopped retrieval"
+        createBook(name)
+        try {
+            withSelectionServer(autoReplies = false) { server ->
+                server.enqueue(MockResponse().setResponseCode(503))
+                server.enqueue(MockResponse().setBody("""{"output_text":"late"}""").setBodyDelay(6, TimeUnit.SECONDS))
+                open(name)
+                openReaderAi()
+                previewPages()
+                tap("生成精读笔记")
+                server.nextTurns()
+                checkNotNull(findFresh(By.textContains("重新检索并确认摘录")))
+                assertTrue(!device.hasObject(By.text("重试")))
+                previewPages(inChat = true)
+                tap("生成精读笔记")
+                assertEquals(1, server.nextTurns().size)
+                tap("停止")
+                desc("发送")
+                val chat = library.conversations().single { it.documentId == id }
+                val messages = library.messages(chat.conversationId)
+                assertEquals(listOf("cancelled", "failed", "cancelled"), messages.map { it.status })
+                assertTrue(messages.all { db.citations.read(it.messageId) == null })
+                assertTrue(library.favorites(id).isEmpty())
+                assertEquals(2, server.requestCount)
+            }
+        } finally { library.deleteBook(id) }
+    }
+
+    @Test fun termDefinition() {
+        val name = "Term sample"
+        createBook(name, selectionSample = true)
+        val glossary = library.saveGlossary(null, "Research terms", "en", "zh", true, emptyList())
+        try {
+            withSelectionServer(replyTexts = listOf("释义草稿")) { server ->
+                open(name)
+                tap("框选提问")
+                val box = page()
+                assertTrue(device.swipe(box.centerX(), box.top + box.height() * 38 / 100,
+                    box.left + box.width() / 50, box.top + box.height() / 5, 28))
+                checkNotNull(findFresh(By.textContains("Selected result 1")))
+                tap("存为术语")
+                text("加入术语表")
+                checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "result"
+                text("result")
+                assertEquals(0, server.requestCount)
+                tap("生成释义")
+                val request = server.nextTurns().single().second
+                assertTrue(request.contains("术语\n> result\n") && request.contains("Selected result 1"))
+                assertTrue(request.contains("Second line") && !request.contains("Outside") && !request.contains(name))
+                text("释义草稿").text = "核对后的释义"
+                text("核对后的释义")
+                // 用户核对期间另一设备新增词条，保存必须从最新词表追加。
+                library.saveGlossary(glossary, "Renamed", "en", "zh", true,
+                    listOf(GlossaryEntry("latest", "最新", "保留")))
+                tap("保存")
+                text("询问 AI · 原文第 1 页")
+                val saved = library.glossaries().single { it.glossaryId == glossary }
+                assertEquals("Renamed", saved.name)
+                assertEquals(listOf("latest", "result"), saved.entries.map { it.source })
+                val entry = saved.entries.last()
+                assertEquals("核对后的释义", entry.target)
+                assertTrue(entry.note.contains("Selected result 1") && entry.note.contains("Second line"))
+                assertTrue(library.conversations().none { it.documentId == id })
+                assertEquals(1, server.requestCount)
+            }
+        } finally {
+            library.deleteGlossary(glossary)
+            library.deleteBook(id)
+        }
+    }
+
     @Test fun pageQuestion() {
         createBook("Page translation", blankPage = 3)
         val other = id
@@ -3068,6 +3426,11 @@ class InkSmoke {
                 assertTrue(note.quoteText.contains("Model") && note.quoteText.contains("control"))
                 menu(true)
                 tap("询问 AI")
+                text("询问 AI · 译文第 2 页")
+                tap("存为术语")
+                text("加入术语表")
+                checkNotNull(findFresh(By.textContains("对照组")))
+                tap("取消")
                 text("询问 AI · 译文第 2 页")
                 tap("解释选段")
                 assertEquals(0, server.requestCount)
