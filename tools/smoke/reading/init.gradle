@@ -1,0 +1,10 @@
+// Manual system picker checks on a device with an existing RetainPDF library.
+allprojects {
+    plugins.withId('com.android.application') {
+        layout.buildDirectory.set(project.file('build/readingqa'))
+        android {
+            buildTypes.release.applicationIdSuffix = '.readingqa'
+            sourceSets.release.res.srcDir(rootProject.file('tools/smoke/reading/res'))
+        }
+    }
+}

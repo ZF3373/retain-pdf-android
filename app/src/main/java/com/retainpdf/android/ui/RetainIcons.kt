@@ -122,6 +122,8 @@ object RetainIcons {
 
     /** 返回 */
     val Back: ImageVector = lineIcon("back", 1.9f, listOf("M15 5 L8 12 L15 19"))
+    val Forward: ImageVector = lineIcon("forward", 1.9f, listOf("M9 5 L16 12 L9 19"))
+    val Down: ImageVector = lineIcon("down", 1.9f, listOf("M5 9 L12 16 L19 9"))
 
     /** 警示(徽标 alert) */
     val Alert: ImageVector = lineIcon("alert", 1.8f, listOf(

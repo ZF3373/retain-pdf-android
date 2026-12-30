@@ -215,23 +215,17 @@ class Library(private val db: AppDatabase) {
         }
     }
 
-    fun updateReadingStatus(documentId: String, status: String) {
-        require(status in setOf("unread", "reading", "done"))
-        db.use { sql ->
-            sql.exec(
-                "UPDATE item_files SET reading_status = ?, updated_at = ? WHERE file_id = ?",
-                listOf(status, nowIso(), documentId),
-            )
-        }
-    }
+    internal fun editBooks(ids: Set<String>, edit: BookEdit) =
+        db.use { it.editBooks(ids, edit, nowIso()) }
+
+    fun updateReadingStatus(documentId: String, status: String) =
+        editBooks(setOf(documentId), BookEdit.Status(status))
 
     fun touchOpened(documentId: String) {
         val now = nowIso()
         db.use { sql ->
             sql.exec(
-                """UPDATE item_files SET last_opened_at = ?, updated_at = ?,
-                   reading_status = CASE WHEN reading_status = 'unread' THEN 'reading' ELSE reading_status END
-                   WHERE file_id = ?""",
+                "UPDATE item_files SET last_opened_at = ?, updated_at = ? WHERE file_id = ?",
                 listOf(now, now, documentId),
             )
         }
@@ -255,7 +249,11 @@ class Library(private val db: AppDatabase) {
 
     /** 导入本地 PDF:与电脑版相同的编号规则(条目编号 = 内容 sha256)。 */
     fun importPdf(tempFile: File, filename: String, pageCount: Int): String =
-        storePdf(tempFile, filename, pageCount, null).first
+        importLocalPdf(tempFile, filename, pageCount).first
+
+    /** 在同一事务内判定是否新增，不能从当前可能已筛选的书架推断重复。 */
+    internal fun importLocalPdf(tempFile: File, filename: String, pageCount: Int): Pair<String, Boolean> =
+        storePdf(tempFile, filename, pageCount, null)
 
     private fun storePdf(tempFile: File, filename: String, pageCount: Int, blob: String?): Pair<String, Boolean> {
         require(pageCount > 0) { "PDF 没有可读页面" }
@@ -365,21 +363,8 @@ class Library(private val db: AppDatabase) {
         db.use { sql -> sql.exec("DELETE FROM collections WHERE collection_id = ?", listOf(collectionId)) }
     }
 
-    fun setMembership(collectionId: String, documentId: String, member: Boolean) {
-        db.use { sql ->
-            if (member) {
-                sql.exec(
-                    "INSERT OR IGNORE INTO collection_items(collection_id, item_id, added_at) VALUES(?, ?, ?)",
-                    listOf(collectionId, documentId, nowIso()),
-                )
-            } else {
-                sql.exec(
-                    "DELETE FROM collection_items WHERE collection_id = ? AND item_id = ?",
-                    listOf(collectionId, documentId),
-                )
-            }
-        }
-    }
+    fun setMembership(collectionId: String, documentId: String, member: Boolean) =
+        editBooks(setOf(documentId), BookEdit.Membership(collectionId, member))
 
     // ---------------------------------------------------------------- 笔记(收藏)
 

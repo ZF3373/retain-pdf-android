@@ -2,7 +2,6 @@ package com.retainpdf.android
 
 import android.os.Bundle
 import android.content.Intent
-import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -65,14 +64,6 @@ class MainActivity : ComponentActivity() {
         val uri = intent?.data ?: return
         if (intent.action != Intent.ACTION_VIEW) return
         if (intent.type != null && intent.type != "application/pdf" && intent.type != "application/octet-stream") return
-        var filename = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "document.pdf"
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { filename = it }
-            }
-        }
-        if (!filename.lowercase().endsWith(".pdf")) filename += ".pdf"
-        viewModel.importPdf(uri, filename)
+        viewModel.importPdf(uri)
     }
 }

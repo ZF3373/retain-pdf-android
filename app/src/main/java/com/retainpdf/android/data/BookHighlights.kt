@@ -99,9 +99,9 @@ internal class BookHighlights(private val sql: Sql) {
     }
 
     /** 同步后在同一个数据库快照内核对任务、产物和标记。行框解析放在事务外。 */
-    fun list(documentId: String, root: File, opened: TranslationPdf?): List<BookHighlight> {
+    fun list(documentId: String, root: File, opened: TranslationPdf?, fullQuotes: Boolean = false): List<BookHighlight> {
         val (issue, rows) = sql.transaction {
-            translationIssue(documentId, root, opened) to highlightRows(documentId)
+            translationIssue(documentId, root, opened) to highlightRows(documentId, fullQuotes)
         }
         return rows.mapNotNull { row ->
             val pane = BookPane.entries.find { it.value == row[1] } ?: return@mapNotNull null
@@ -118,10 +118,11 @@ internal class BookHighlights(private val sql: Sql) {
         }
     }
 
-    private fun highlightRows(documentId: String): List<List<Any?>> {
+    private fun highlightRows(documentId: String, fullQuotes: Boolean): List<List<Any?>> {
+        val quote = if (fullQuotes) "a.quote_exact" else "substr(a.quote_exact,1,512)"
         // 同步时尚未抵达的外键会被置空，原值保存在 sync_missing_refs，不能误当成无版本。
         return sql.query(
-            """SELECT a.item_id, a.pane, a.page, substr(a.quote_exact,1,512),
+            """SELECT a.item_id, a.pane, a.page, $quote,
                       CASE WHEN length(a.rects_json) <= $MAX_RECTS_JSON THEN a.rects_json END,
                       COALESCE(a.translation_version_id, m.target), f.active_job_id, f.chosen_version_id
                FROM item_annotations a

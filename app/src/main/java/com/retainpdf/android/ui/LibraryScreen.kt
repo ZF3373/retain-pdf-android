@@ -1,5 +1,7 @@
 package com.retainpdf.android.ui
 
+import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -55,12 +58,18 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.retainpdf.android.data.BookEdit
 import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.Library
 import org.json.JSONObject
@@ -100,6 +109,8 @@ private fun bookMeta(book: BookRow): String = buildString {
     if (book.readingStatus == "done") append(" · 读完")
 }
 
+private val readingStatuses = listOf("unread" to "未读", "reading" to "在读", "done" to "读完")
+
 /**
  * 书架页沿用电脑版 RecentJobsLibrary + LibraryToolbar + BookCard 的结构:
  * 工具栏(标题+数量 / 筛选 / 排序 / 网格·列表切换)+ 3:4 封面卡(右上徽标、中央处理动画、
@@ -113,13 +124,41 @@ fun LibraryScreen(
     onDeleteBook: (BookRow) -> Unit,
     onManageCollections: (BookRow) -> Unit,
     onBackup: (BookRow) -> Unit,
-    onImport: () -> Unit = {},
+    onImport: (() -> Unit)? = null,
 ) {
     val books by vm.books.collectAsState()
     val sync by vm.sync.status.collectAsState()
     val skin = LocalRetainColors.current
     var viewMode by remember { mutableStateOf("grid") }
     var sortMode by remember { mutableStateOf("updated") }
+    var selection by remember(vm.searchQuery, vm.statusFilter, vm.collectionFilter) {
+        mutableStateOf<Set<String>?>(null)
+    }
+    val visibleIds = remember(books) { books.mapTo(mutableSetOf()) { it.documentId } }
+    val selected = remember(selection, visibleIds) { selection?.intersect(visibleIds) }
+    LaunchedEffect(visibleIds) {
+        if (selection != null) selection = selected?.takeIf { visibleIds.isNotEmpty() }
+    }
+    BackHandler(enabled = selected != null) { selection = null }
+    fun choose(id: String) {
+        if (selected == null) onOpenBook(id)
+        else selection = if (id in selected) selected - id else selected + id
+    }
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
+    val recent = remember(books) {
+        val last = preferences.getString("lastDocument", null)
+        books.find { it.documentId == last && preferences.contains("$last.page") }
+            ?: books.asSequence().filter { it.lastOpenedAt != null && preferences.contains("${it.documentId}.page") }
+                .maxByOrNull { it.lastOpenedAt.orEmpty() }
+    }
+    val resume: @Composable () -> Unit = {
+        if (recent != null) {
+            ReadingProgress.load(preferences, recent)?.let { progress ->
+                ResumeReading(recent, progress) { onOpenBook(recent.documentId) }
+            }
+        }
+    }
     val sorted = remember(books, sortMode) {
         when (sortMode) {
             "created" -> books.sortedByDescending { it.addedAt }
@@ -133,7 +172,12 @@ fun LibraryScreen(
         val narrow = maxWidth < 520.dp
         val stacked = maxWidth < 520.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         Column(Modifier.fillMaxSize().padding(horizontal = if (narrow) 16.dp else RetainSize.page)) {
-            LibraryToolbar(vm, sorted.size, stacked, sortMode, { sortMode = it }, viewMode, { viewMode = it })
+            if (selected == null) {
+                LibraryToolbar(vm, sorted.size, stacked, sortMode, { sortMode = it }, viewMode, { viewMode = it },
+                    onSelect = { selection = emptySet() })
+            } else {
+                SelectionToolbar(vm, selected, visibleIds, stacked, onSelect = { selection = it })
+            }
             HorizontalDivider(color = skin.line.fade(0.6f), thickness = 1.dp)
 
             if (sorted.isEmpty()) {
@@ -147,7 +191,7 @@ fun LibraryScreen(
                         if (filtered) "没有匹配的书" else "书架还是空的",
                         if (filtered) "换个关键词，或清除筛选条件查看全部书籍"
                         else "导入本地 PDF 开始阅读，或点底部「同步」连接电脑版书库",
-                        action = if (filtered) null else ({
+                        action = if (filtered || onImport == null) null else ({
                             RetainButton("导入 PDF", onClick = onImport, icon = RetainIcons.Plus)
                         }),
                     )
@@ -160,11 +204,16 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
+                    if (recent != null && selected == null) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { resume() }
+                    }
                     items(sorted, key = { it.documentId }) { book ->
                         BookCard(
                             book = book,
+                            progress = ReadingProgress.load(preferences, book),
+                            selected = selected?.contains(book.documentId),
                             cover = { BookCover(vm.library, book, sync.lastRun) },
-                            onClick = { onOpenBook(book.documentId) },
+                            onClick = { choose(book.documentId) },
                             onEditTitle = { onEditTitle(book) },
                             onDelete = { onDeleteBook(book) },
                             onCollections = { onManageCollections(book) },
@@ -178,11 +227,14 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
+                    if (recent != null && selected == null) item { resume() }
                     items(sorted, key = { it.documentId }) { book ->
                         BookListRow(
                             book = book,
+                            progress = ReadingProgress.load(preferences, book),
+                            selected = selected?.contains(book.documentId),
                             cover = { BookCover(vm.library, book, sync.lastRun, compact = true) },
-                            onClick = { onOpenBook(book.documentId) },
+                            onClick = { choose(book.documentId) },
                             onEditTitle = { onEditTitle(book) },
                             onDelete = { onDeleteBook(book) },
                             onCollections = { onManageCollections(book) },
@@ -206,6 +258,7 @@ private fun LibraryToolbar(
     onSort: (String) -> Unit,
     viewMode: String,
     onViewChange: (String) -> Unit,
+    onSelect: () -> Unit,
 ) {
     val skin = LocalRetainColors.current
     val title: @Composable () -> Unit = {
@@ -220,6 +273,8 @@ private fun LibraryToolbar(
                     Text("显示全部", fontSize = 13.sp, color = skin.accent, fontWeight = FontWeight.Medium)
                 }
             }
+            if (stacked) Spacer(Modifier.weight(1f)) else Spacer(Modifier.width(12.dp))
+            if (count > 0) RetainChip("多选", selected = false, onClick = onSelect)
         }
     }
     val actions: @Composable () -> Unit = {
@@ -233,6 +288,11 @@ private fun LibraryToolbar(
             ViewToggle(viewMode, onViewChange)
         }
     }
+    ShelfToolbarLayout(stacked, title, actions)
+}
+
+@Composable
+private fun ShelfToolbarLayout(stacked: Boolean, title: @Composable () -> Unit, actions: @Composable () -> Unit) {
     if (stacked) {
         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             title()
@@ -248,19 +308,110 @@ private fun LibraryToolbar(
 }
 
 @Composable
+private fun SelectionToolbar(
+    vm: AppViewModel, selected: Set<String>, visible: Set<String>, stacked: Boolean,
+    onSelect: (Set<String>?) -> Unit,
+) {
+    val skin = LocalRetainColors.current
+    val collections by vm.collections.collectAsState()
+    fun applyEdit(edit: BookEdit) {
+        if (selected.isNotEmpty()) vm.editBooks(selected, edit)
+        onSelect(null)
+    }
+    val title: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("已选 ${selected.size} 本", color = skin.ink, fontWeight = FontWeight.SemiBold)
+            if (stacked) Spacer(Modifier.weight(1f))
+            val all = selected == visible
+            RetainChip(if (all) "清空" else "全选", false, { onSelect(if (all) emptySet() else visible) })
+            RetainChip("取消", false, { onSelect(null) })
+        }
+    }
+    val actions: @Composable () -> Unit = {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (add in listOf(true, false)) {
+                var show by remember { mutableStateOf(false) }
+                Box {
+                    RetainChip(if (add) "加入合集" else "移出合集", false, { show = true }, enabled = selected.isNotEmpty())
+                    DropdownMenu(expanded = show, onDismissRequest = { show = false }, containerColor = skin.paper) {
+                        if (collections.isEmpty()) {
+                            DropdownMenuItem(text = { Text("请先在「合集」页新建合集") }, enabled = false, onClick = {})
+                        }
+                        collections.forEach { collection ->
+                            DropdownMenuItem(text = { Text(collection.name) }, onClick = {
+                                show = false
+                                applyEdit(BookEdit.Membership(collection.collectionId, add))
+                            })
+                        }
+                    }
+                }
+            }
+            var statusMenu by remember { mutableStateOf(false) }
+            Box {
+                RetainChip("阅读状态", false, { statusMenu = true }, enabled = selected.isNotEmpty())
+                DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }, containerColor = skin.paper) {
+                    for ((value, label) in readingStatuses) {
+                        DropdownMenuItem(text = { Text("标为$label") }, onClick = {
+                            statusMenu = false
+                            applyEdit(BookEdit.Status(value))
+                        })
+                    }
+                }
+            }
+        }
+    }
+    ShelfToolbarLayout(stacked, title, actions)
+}
+
+@Composable
+private fun ResumeReading(book: BookRow, progress: ReadingProgress, onResume: () -> Unit) {
+    val skin = LocalRetainColors.current
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(skin.accentWeak)
+            .clickable(onClick = onResume).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(RetainIcons.BookOpen, null, Modifier.size(20.dp), tint = skin.accent)
+        Column(Modifier.weight(1f)) {
+            Text("继续阅读", color = skin.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(book.title.ifBlank { book.sourceFilename }, color = skin.ink, fontSize = 14.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(progress.label, color = skin.accent, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun BookProgress(progress: ReadingProgress?) {
+    if (progress == null) return
+    val skin = LocalRetainColors.current
+    Text(progress.label, color = skin.accent, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    progress.ratio?.let { ratio ->
+        Box(Modifier.padding(top = 3.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(skin.line)
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(ratio, 0f..1f) }) {
+            Box(Modifier.fillMaxWidth(ratio).height(4.dp).background(skin.accent))
+        }
+    }
+}
+
+@Composable
+private fun SelectionMark(checked: Boolean) {
+    val skin = LocalRetainColors.current
+    Box(Modifier.size(32.dp).background(if (checked) skin.accent else skin.paper, CircleShape)
+        .border(1.dp, if (checked) skin.accent else skin.line, CircleShape), contentAlignment = Alignment.Center) {
+        if (checked) Icon(RetainIcons.Check, null, Modifier.size(18.dp), tint = skin.paper)
+    }
+}
+
+@Composable
 private fun FilterMenu(vm: AppViewModel) {
     val skin = LocalRetainColors.current
     var expanded by remember { mutableStateOf(false) }
-    val label = when (vm.statusFilter) {
-        "unread" -> "未读"
-        "reading" -> "在读"
-        "done" -> "读完"
-        else -> "筛选"
-    }
+    val label = readingStatuses.find { it.first == vm.statusFilter }?.second ?: "筛选"
     Box {
         RetainChip(label, selected = vm.statusFilter != null, onClick = { expanded = true }, icon = RetainIcons.Filter)
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = skin.paper) {
-            listOf(null to "全部", "unread" to "未读", "reading" to "在读", "done" to "读完").forEach { (value, text) ->
+            (listOf(null to "全部") + readingStatuses).forEach { (value, text) ->
                 DropdownMenuItem(
                     text = { Text(text, fontSize = 14.sp) },
                     trailingIcon = if (vm.statusFilter == value) {
@@ -339,6 +490,8 @@ private fun BookCover(library: Library, book: BookRow, lastSync: JSONObject?, co
 @Composable
 private fun BookCard(
     book: BookRow,
+    progress: ReadingProgress?,
+    selected: Boolean?,
     cover: @Composable () -> Unit,
     onClick: () -> Unit,
     onEditTitle: () -> Unit,
@@ -355,10 +508,11 @@ private fun BookCard(
     Column(
         Modifier
             .scale(scale)
+            .semantics { if (selected != null) this.selected = selected }
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
-                onLongClick = { menu = true },
+                onLongClick = if (selected == null) ({ menu = true }) else null,
                 onClick = onClick,
             ),
     ) {
@@ -392,7 +546,9 @@ private fun BookCard(
                 }
             }
             // 更多菜单钮:右下角 34dp 可见、46dp 热区(四周留 6dp);长按封面同样打开菜单
-            Box(Modifier.align(Alignment.BottomEnd).size(46.dp).clickable { menu = true }, contentAlignment = Alignment.Center) {
+            if (selected != null) {
+                Box(Modifier.align(Alignment.BottomEnd).padding(8.dp)) { SelectionMark(selected) }
+            } else Box(Modifier.align(Alignment.BottomEnd).size(46.dp).clickable { menu = true }, contentAlignment = Alignment.Center) {
                 Box(
                     Modifier.size(34.dp)
                         .background(skin.paper.copy(alpha = 0.92f), CircleShape)
@@ -416,6 +572,7 @@ private fun BookCard(
                 bookMeta(book),
                 fontSize = 11.5.sp, color = skin.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            BookProgress(progress)
         }
     }
 }
@@ -424,6 +581,8 @@ private fun BookCard(
 @Composable
 private fun BookListRow(
     book: BookRow,
+    progress: ReadingProgress?,
+    selected: Boolean?,
     cover: @Composable () -> Unit,
     onClick: () -> Unit,
     onEditTitle: () -> Unit,
@@ -438,10 +597,11 @@ private fun BookListRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .semantics { if (selected != null) this.selected = selected }
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
-                onLongClick = { menu = true },
+                onLongClick = if (selected == null) ({ menu = true }) else null,
                 onClick = onClick,
             )
             .padding(vertical = 12.dp),
@@ -462,13 +622,14 @@ private fun BookListRow(
             )
             Spacer(Modifier.height(3.dp))
             Text(bookMeta(book), fontSize = 12.sp, color = skin.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BookProgress(progress)
         }
         if (isProcessing(book)) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = skin.accent)
         } else {
             badgeFor(book)?.let { (label, icon, kind) -> StatusBadge(label, icon, kind) }
         }
-        Box {
+        if (selected != null) SelectionMark(selected) else Box {
             RetainIconButton(RetainIcons.More, "更多", onClick = { menu = true })
             BookMenu(menu, { menu = false }, onEditTitle, onCollections, onStatus, onBackup, onDelete)
         }
@@ -490,9 +651,9 @@ private fun BookMenu(
         DropdownMenuItem(text = { Text("重命名", fontSize = 14.sp) }, onClick = { onDismiss(); onEditTitle() })
         DropdownMenuItem(text = { Text("加入/移出合集", fontSize = 14.sp) }, onClick = { onDismiss(); onCollections() })
         DropdownMenuItem(text = { Text("本书批注备份", fontSize = 14.sp) }, onClick = { onDismiss(); onBackup() })
-        DropdownMenuItem(text = { Text("标为未读", fontSize = 14.sp) }, onClick = { onDismiss(); onStatus("unread") })
-        DropdownMenuItem(text = { Text("标为在读", fontSize = 14.sp) }, onClick = { onDismiss(); onStatus("reading") })
-        DropdownMenuItem(text = { Text("标为读完", fontSize = 14.sp) }, onClick = { onDismiss(); onStatus("done") })
+        for ((value, label) in readingStatuses) {
+            DropdownMenuItem(text = { Text("标为$label", fontSize = 14.sp) }, onClick = { onDismiss(); onStatus(value) })
+        }
         HorizontalDivider(color = skin.line.copy(alpha = 0.5f))
         DropdownMenuItem(
             text = { Text("删除", fontSize = 14.sp, color = skin.danger) },

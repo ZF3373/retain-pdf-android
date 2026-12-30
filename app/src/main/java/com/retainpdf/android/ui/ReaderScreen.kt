@@ -30,8 +30,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,7 +48,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -68,14 +65,11 @@ import com.retainpdf.android.data.BookHighlight
 import com.retainpdf.android.data.ConversationRow
 import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.TranslationPdf
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -85,7 +79,10 @@ private val InkRailWidth = 60.dp
 internal data class ReaderRequest(val documentId: String, val page: Int? = null, val pane: BookPane? = null)
 
 private enum class ReaderPanel { SIDEBAR, AI }
-private enum class ReaderSidebarTab(val label: String) { SEARCH("搜索"), BOOKMARKS("书签"), HIGHLIGHTS("高亮"), VISITED("去过") }
+private enum class ReaderSidebarTab(val label: String) {
+    SEARCH("搜索"), OUTLINE("目录"), THUMBNAILS("缩略图"), SUMMARY("汇总"),
+    BOOKMARKS("书签"), HIGHLIGHTS("高亮"), VISITED("去过")
+}
 
 private data class OpenBook(
     val book: BookRow?,
@@ -171,9 +168,8 @@ private fun ReaderDocument(
     }
     key(request) {
         val ink = remember(session) { tabs.ink(vm, session.translation?.jobId) }
-        ReaderContent(vm, id, session, ink, onBack) { mode, position ->
-            preferences.edit().putString("$id.mode", mode.name)
-                .putInt("$id.page", position.page).putFloat("$id.fraction", position.fraction).apply()
+        ReaderContent(vm, id, session, tabs, ink, onBack) { progress ->
+            progress.save(preferences, id)
         }
     }
 }
@@ -189,19 +185,21 @@ private fun ReaderContent(
     vm: AppViewModel,
     documentId: String,
     session: OpenBook,
+    tabs: ReaderTabs,
     ink: ReaderInk,
     onBack: () -> Unit,
-    save: (ReaderMode, ReaderPosition) -> Unit,
+    save: (ReadingProgress) -> Unit,
 ) {
     val skin = LocalRetainColors.current
-    val scope = rememberCoroutineScope()
     val source = session.source
     val translated = session.translated
     val pages = ReaderPages(source?.pageCount ?: 0, translated?.pageCount ?: 0)
     val book = session.book
     val highlights = rememberHighlights(vm, documentId, session.translation, translated)
-    var highlightJump by remember { mutableIntStateOf(0) }
-    var centerHighlight by remember { mutableStateOf(false) }
+    var jumpId by remember { mutableIntStateOf(0) }
+    var centerJump by remember { mutableStateOf(false) }
+    val history = remember { JumpHistory() }
+    val browser = remember { PageBrowser(source, translated, session.mode) }
     var mode by remember { mutableStateOf(session.mode) }
     var position by remember { mutableStateOf(session.position) }
     val pageCount = pages.count(mode)
@@ -212,9 +210,7 @@ private fun ReaderContent(
     var questionPage by remember { mutableStateOf<Pair<BookPane, Int>?>(null) }
     var sidebarTab by remember { mutableStateOf(ReaderSidebarTab.SEARCH) }
     var sidebarQuery by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<PdfSearchHit>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    var searchError by remember { mutableStateOf<String?>(null) }
+    val search = remember(mode, sidebarQuery.trim()) { ReaderSearch() }
     var visitedPages by remember { mutableStateOf(listOf(position.page)) }
     var favoritePage by remember { mutableStateOf<Int?>(null) }
     var favoriteAction by remember { mutableStateOf<FavoriteAction?>(null) }
@@ -222,6 +218,7 @@ private fun ReaderContent(
     var noteDraft by remember { mutableStateOf<NoteDraft?>(null) }
     var showJump by remember { mutableStateOf(false) }
     val tools = ink.tools
+    val immersive = tabs.immersive
     val media = rememberInkMedia(vm, ink)
     fun finishWriting() {
         media.audio.finish()
@@ -236,36 +233,14 @@ private fun ReaderContent(
             else -> finishWriting()
         }
     }
+    BackHandler(enabled = immersive) { tabs.immersive = false }
     BackHandler(enabled = panel != null) { panel = null }
     // DisposableEffect 只创建一次，使用最新值避免快速返回时保存到初始页或初始模式。
     val latestMode by rememberUpdatedState(mode)
     val latestPosition by rememberUpdatedState(position)
 
-    LaunchedEffect(panel, sidebarTab, sidebarQuery, mode) {
-        val query = sidebarQuery.trim()
-        searchResults = emptyList()
-        searchError = null
-        searching = panel == ReaderPanel.SIDEBAR && sidebarTab == ReaderSidebarTab.SEARCH && query.length >= 2
-        if (!searching) return@LaunchedEffect
-        delay(250)
-        val results = mutableListOf<PdfSearchHit>()
-        for (pane in pages.panes(mode, 0)) {
-            val file = if (pane == BookPane.SOURCE) source?.file else translated?.file
-            if (file == null) continue
-            try {
-                results += searchPdf(pane, file, query)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                searchError = "无法提取${pane.label}文字"
-            }
-        }
-        searchResults = results.sortedBy { it.page }
-        searching = false
-    }
-
     DisposableEffect(Unit) {
-        onDispose { save(latestMode, latestPosition) }
+        onDispose { save(ReadingProgress(latestMode, latestPosition, pages.count(latestMode))) }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val panelWidth = if (maxWidth < 600.dp) maxWidth * 0.9f else 360.dp
@@ -281,15 +256,15 @@ private fun ReaderContent(
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val compact = readerWidth < ReaderWideWidth * fontScale
         // 宽屏常驻笔具栏空间，切换书写不改变 PDF 的宽度、缩放或页内偏移。
-        val railWidth = if (ink.enabled || !compact) InkRailWidth else 0.dp
-        val listState = remember(mode, readerWidth, railWidth, highlightJump) { LazyListState(position.page) }
+        val railWidth = if (ink.enabled || (!compact && !immersive)) InkRailWidth else 0.dp
+        val listState = remember(mode, readerWidth, railWidth, jumpId) { LazyListState(position.page) }
         val initial = remember(listState) { position }
         var pendingPanes by remember(listState) {
             mutableStateOf(if (initial.fraction > 0f) pages.panes(mode, initial.page) else emptyList())
         }
         LaunchedEffect(listState) {
-            val center = centerHighlight
-            centerHighlight = false
+            val center = centerJump
+            centerJump = false
             if (initial.fraction > 0f) {
                 // 占位图沿用首页比例。等目标行的各栏实际排版后再换算偏移，用户先翻页则取消恢复。
                 val height = snapshotFlow {
@@ -308,7 +283,7 @@ private fun ReaderContent(
             snapshotFlow { if (listState.isScrollInProgress) null else listState.position() }.collect { current ->
                 if (current != null) {
                     position = current
-                    save(mode, current)
+                    save(ReadingProgress(mode, current, pageCount))
                 }
             }
         }
@@ -324,7 +299,16 @@ private fun ReaderContent(
             selecting = false
             position = target.bounded(pages.count(next))
             mode = next
+            browser.follow(next)
             if (!splitAiPanel) panel = null
+        }
+        fun navigate(target: ReaderLocation, center: Boolean = false, record: Boolean = true, match: Int? = null) {
+            val here = ReaderLocation(mode, listState.position() ?: position)
+            if (record && (here != target || center)) history.push(here)
+            search.selected = match
+            centerJump = center
+            jumpId++
+            changeMode(target.mode, target.position)
         }
         fun jumpToPage(page: Int, pane: BookPane? = null) {
             val preferred = pane?.let { ReaderMode.single(it) }
@@ -333,17 +317,21 @@ private fun ReaderContent(
                 vm.toast("本机没有${pane.label}第 ${page + 1} 页")
                 return
             }
-            if (!splitAiPanel) panel = null
-            if (next != mode) changeMode(next, ReaderPosition(page))
-            else scope.launch { listState.scrollToItem(page.coerceIn(0, pageCount - 1)) }
+            navigate(ReaderLocation(next, ReaderPosition(page)))
+        }
+        fun jumpToMatch(index: Int, record: Boolean) {
+            val hit = search.results?.getOrNull(index) ?: return
+            val y = hit.boxes.firstOrNull()?.center?.y
+            navigate(ReaderLocation(mode, ReaderPosition(hit.page, y ?: 0f)), y != null, record, index)
+        }
+        fun returnToOrigin() {
+            history.pop()?.let { navigate(it, record = false) }
         }
         fun jumpToHighlight(mark: BookHighlight) {
             val first = mark.rects.minByOrNull { it.y } ?: return
             val next = if (mode == ReaderMode.SIDE_BY_SIDE) mode else ReaderMode.single(mark.pane)
             // 与恢复页位一样等真实行高。重复定位同一页时也要清除上一次缩放和临时对照。
-            centerHighlight = true
-            highlightJump++
-            changeMode(next, ReaderPosition(mark.page, first.y + first.h / 2))
+            navigate(ReaderLocation(next, ReaderPosition(mark.page, first.y + first.h / 2)), center = true)
         }
 
         val modeButtons: @Composable () -> Unit = {
@@ -399,7 +387,7 @@ private fun ReaderContent(
                     .fillMaxHeight()
                     .background(skin.bg),
             ) {
-                Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp)) {
+                if (!immersive) Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp)) {
                     val header = Modifier.fillMaxWidth().height(RetainSize.touch)
                     if (ink.enabled) {
                         InkHeader(ink, sheet, media, currentPage, pageCount, { showJump = true }, ::finishWriting,
@@ -429,10 +417,8 @@ private fun ReaderContent(
                             } else "${currentPage + 1} / $pageCount"
                             Text(pageLabel, maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = skin.ink)
                         }
-                        RetainIconButton(RetainIcons.Search, "打开侧栏", onClick = {
-                            sidebarTab = ReaderSidebarTab.SEARCH
-                            panel = ReaderPanel.SIDEBAR
-                        }, selected = panel == ReaderPanel.SIDEBAR)
+                        RetainIconButton(RetainIcons.Search, "打开侧栏", onClick = { panel = ReaderPanel.SIDEBAR },
+                            selected = panel == ReaderPanel.SIDEBAR)
                         RetainIconButton(RetainIcons.BookmarkPlus, "收藏本页", onClick = { favoritePage = currentPage })
                         RetainIconButton(RetainIcons.Edit, "手写批注", onClick = {
                             tools.enabled = true
@@ -447,8 +433,11 @@ private fun ReaderContent(
                         modeButtons()
                         if (!ink.enabled && !selecting) askButton()
                     }
+                    if (!selecting) JumpControls(search, history.canReturn,
+                        onReturn = ::returnToOrigin,
+                        onMatch = { jumpToMatch(it, record = false) })
                 }
-                if (mode == ReaderMode.SIDE_BY_SIDE) {
+                if (!immersive && mode == ReaderMode.SIDE_BY_SIDE) {
                     Box(Modifier.fillMaxWidth().background(skin.paper.fade(0.7f)).padding(end = railWidth)) {
                         Row {
                             Box(Modifier.weight(1f)) { PaneLabel("原文") }
@@ -467,9 +456,11 @@ private fun ReaderContent(
                         listState,
                         ink,
                         highlights,
-                        highlightJump,
+                        search,
+                        jumpId,
                         selecting,
                         { selection = it },
+                        { target -> navigate(ReaderLocation(mode, target), center = target.fraction > 0f) },
                         { target, action ->
                             when (action) {
                                 ParagraphAction.HIGHLIGHT -> vm.addSourceHighlight(documentId, target.page,
@@ -487,6 +478,14 @@ private fun ReaderContent(
                             if (page == initial.page) pendingPanes = pendingPanes - pane
                         },
                     )
+                    if (immersive) Row(
+                        Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                            .background(skin.paper.fade(0.94f), CircleShape),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (history.canReturn) RetainChip("返回原处", false, ::returnToOrigin, icon = InkIcons.Undo)
+                        RetainChip("退出沉浸", true, { tabs.immersive = false }, icon = RetainIcons.Close)
+                    }
                     if (ink.enabled) {
                         InkToolbar(ink, sheet, media, vm::toast,
                             onSearch = { panel = ReaderPanel.SIDEBAR },
@@ -520,10 +519,16 @@ private fun ReaderContent(
             ) {
                 when (panel) {
                     ReaderPanel.SIDEBAR -> ReaderSidebar(
-                        vm, documentId, currentPage, pageCount, visitedPages.filter { it < pageCount }, sidebarTab,
-                        { sidebarTab = it }, sidebarQuery, { sidebarQuery = it }, searchResults, searching, searchError,
+                        vm, documentId, book?.title?.ifBlank { book.sourceFilename }.orEmpty(),
+                        currentPage, pageCount, visitedPages.filter { it < pageCount }, sidebarTab,
+                        { sidebarTab = it }, sidebarQuery, { sidebarQuery = it }, search, browser, mode,
+                        { jumpToMatch(it, record = true) },
                         { panel = null }, ::jumpToPage, highlights, pages, ::jumpToHighlight, { removingHighlight = it },
                         { favoriteAction = it },
+                        onImmerse = if (ink.enabled) null else ({
+                            panel = null
+                            tabs.immersive = true
+                        }),
                     )
                     ReaderPanel.AI -> aiPane()
                     null -> Unit
@@ -547,7 +552,12 @@ private fun ReaderContent(
             RetainDialog(
                 onDismiss = { showJump = false }, title = "跳转到指定页", confirmLabel = "跳转",
                 confirmEnabled = target != null,
-                onConfirm = { if (target != null) { showJump = false; jumpToPage(target - 1) } },
+                onConfirm = {
+                    if (target != null) {
+                        showJump = false
+                        navigate(ReaderLocation(mode, ReaderPosition(target - 1)), record = false)
+                    }
+                },
             ) {
                 RetainField(
                     value = input, onValueChange = { input = it.filter(Char::isDigit).take(9) },
@@ -678,12 +688,13 @@ private fun AiConversationPane(
 
 @Composable
 private fun ReaderSidebar(
-    vm: AppViewModel, documentId: String, currentPage: Int, pageCount: Int, visitedPages: List<Int>,
+    vm: AppViewModel, documentId: String, title: String, currentPage: Int, pageCount: Int, visitedPages: List<Int>,
     tab: ReaderSidebarTab, onTab: (ReaderSidebarTab) -> Unit, query: String, onQuery: (String) -> Unit,
-    searchResults: List<PdfSearchHit>, searching: Boolean, searchError: String?, onClose: () -> Unit,
+    search: ReaderSearch, browser: PageBrowser, mode: ReaderMode, onMatch: (Int) -> Unit, onClose: () -> Unit,
     onJumpToPage: (Int, BookPane?) -> Unit, highlights: ReaderHighlights?, pages: ReaderPages,
     onJumpToHighlight: (BookHighlight) -> Unit, onRemoveHighlight: (BookHighlight) -> Unit,
     onFavoriteAction: (FavoriteAction) -> Unit,
+    onImmerse: (() -> Unit)?,
 ) {
     val skin = LocalRetainColors.current
     Column(Modifier.fillMaxSize().background(skin.paper)) {
@@ -692,31 +703,29 @@ private fun ReaderSidebar(
                 Text("阅读侧栏", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = skin.ink)
                 Text("${currentPage + 1} / $pageCount", fontSize = 12.sp, color = skin.muted)
             }
+            if (onImmerse != null) RetainChip("沉浸阅读", false, onImmerse)
             RetainIconButton(RetainIcons.Close, "收起侧栏", onClick = onClose)
         }
-        RetainSegmented(
-            options = ReaderSidebarTab.entries.map { RetainSegment(it.name, label = it.label) },
-            selected = tab.name,
-            onSelect = { key -> onTab(ReaderSidebarTab.entries.first { it.name == key }) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            stretch = true,
-        )
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+            val minWidth = 306.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val fits = maxWidth >= minWidth
+            RetainSegmented(
+                options = ReaderSidebarTab.entries.map { RetainSegment(it.name, label = it.label) },
+                selected = tab.name,
+                onSelect = { key -> onTab(ReaderSidebarTab.entries.first { it.name == key }) },
+                modifier = if (fits) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()),
+                stretch = fits,
+                labelPadding = if (fits) 1.dp else 8.dp,
+            )
+        }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(skin.line))
         when (tab) {
+            ReaderSidebarTab.SUMMARY -> ReaderSummary(vm, documentId, title, highlights, pages, onJumpToPage, onJumpToHighlight)
             ReaderSidebarTab.HIGHLIGHTS -> HighlightList(highlights, pages, onJumpToHighlight, onRemoveHighlight)
-            ReaderSidebarTab.SEARCH -> Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
-                RetainSearchField(query, onQuery, "搜索原文或译文（至少两个字）", Modifier.fillMaxWidth())
-                Spacer(Modifier.height(14.dp))
-                when {
-                    searching -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), color = skin.accent) }
-                    query.trim().length < 2 -> Text("搜索结果会列出页码，点击即可跳转。", color = skin.muted, fontSize = 12.sp)
-                    searchResults.isEmpty() -> Text(searchError ?: "没有找到匹配内容。", color = skin.muted, fontSize = 12.sp)
-                    else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(searchResults, key = { "${it.pane}:${it.page}" }) { hit -> Card(onClick = { onJumpToPage(hit.page, hit.pane) }, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = skin.bg)) { Column(Modifier.padding(12.dp)) { Text("${hit.pane.label}第 ${hit.page + 1} 页", fontSize = 11.sp, color = skin.accent, fontWeight = FontWeight.SemiBold); Text(hit.snippet, fontSize = 12.sp, color = skin.ink, maxLines = 3, overflow = TextOverflow.Ellipsis) } } }
-                    }
-                }
-            }
+            ReaderSidebarTab.OUTLINE, ReaderSidebarTab.THUMBNAILS ->
+                ReaderPageBrowser(browser, currentPage, tab == ReaderSidebarTab.THUMBNAILS, onJumpToPage)
+            ReaderSidebarTab.SEARCH -> SearchResults(query, onQuery, search, browser, mode, onMatch)
             ReaderSidebarTab.BOOKMARKS -> FavoritesScreen(vm, documentId, onFavoriteAction) {
                 onJumpToPage(it.pageIdx, it.pane)
             }

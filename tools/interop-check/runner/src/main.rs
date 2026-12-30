@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use retainpdf_data::db::Db;
-use retainpdf_data::sync::SyncEngine;
+use interop_check::db::Db;
+use interop_check::sync::{self, SyncEngine};
 use rusqlite::{params, Connection};
 
 fn conn(root: &Path) -> Result<Connection> {
@@ -331,7 +331,7 @@ fn main() -> Result<()> {
             let name = &args[4];
             let db = Db::new(root.join("db").join("jobs.db"), root.clone());
             db.init()?;
-            let policy = retainpdf_data::sync::MaintenancePolicy {
+            let policy = sync::MaintenancePolicy {
                 every: chrono::Duration::zero(),
                 compact_after_segments: 4,
                 retire_grace: chrono::Duration::zero(),
@@ -351,12 +351,12 @@ fn main() -> Result<()> {
             let name = &args[6];
             let db = Db::new(root.join("db").join("jobs.db"), root.clone());
             db.init()?;
-            let config = retainpdf_data::sync::WebDavConfig {
+            let config = sync::WebDavConfig {
                 url: url.clone(),
                 username: username.clone(),
                 password: password.clone(),
             };
-            let backend = retainpdf_data::sync::WebDavBackend::new(&config, &root.join("sync-work"))?;
+            let backend = sync::WebDavBackend::new(&config, &root.join("sync-work"))?;
             let engine = SyncEngine::with_backend(db, &root, Box::new(backend), name)?;
             let report = engine.run_cycle().context("run_cycle")?;
             println!("{}", serde_json::to_string(&report)?);

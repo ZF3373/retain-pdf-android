@@ -2,6 +2,7 @@ package com.retainpdf.android
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -60,8 +61,26 @@ import com.retainpdf.android.sync.SyncManager
 import com.retainpdf.android.ui.drawStroke
 import com.retainpdf.android.ui.AppViewModel
 import com.retainpdf.android.ui.GitHubPapersDialog
+import com.retainpdf.android.ui.PdfDocumentHolder
+import com.retainpdf.android.ui.readLinks
+import com.retainpdf.android.ui.readOutline
+import com.retainpdf.android.ui.searchPdf
 import com.retainpdf.android.ui.RetainTheme
+import com.retainpdf.android.ui.RetainSkins
+import com.retainpdf.android.ui.SkinState
 import com.retainpdf.android.ui.SyncScreen
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDDocumentNameDictionary
+import com.tom_roush.pdfbox.pdmodel.PDDestinationNameTreeNode
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
+import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDNamedDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.mockwebserver.MockResponse
@@ -103,7 +122,9 @@ class InkSmoke {
 
     // 使用短横页，保证横屏对照模式下能同时操作两个页码。
     private fun createBook(name: String = title, secondPageHeight: Int = 400, selectionSample: Boolean = false,
-                           count: Int = 4, paragraphs: Boolean = false, blankPage: Int? = null) {
+                           count: Int = 4, paragraphs: Boolean = false, blankPage: Int? = null,
+                           outline: Boolean = false, scanned: Boolean = false, repeated: Boolean = false,
+                           links: Boolean = false) {
         library.books().filter { it.title == name }.forEach { library.deleteBook(it.documentId) }
         val tmp = File.createTempFile("ink", ".pdf", context.cacheDir)
         val pdf = PdfDocument()
@@ -115,7 +136,19 @@ class InkSmoke {
                     pdf.finishPage(page)
                     continue
                 }
+                if (scanned) {
+                    val raster = Bitmap.createBitmap(500, 200, Bitmap.Config.ARGB_8888)
+                    android.graphics.Canvas(raster).drawText("Scan $i", 30f, 60f, Paint().apply { textSize = 32f })
+                    page.canvas.drawBitmap(raster, 0f, 0f, null)
+                    pdf.finishPage(page)
+                    continue
+                }
                 page.canvas.drawText("$name Page $i", 40f, 60f, Paint().apply { textSize = 24f })
+                if (repeated && i == 2) {
+                    val font = Paint().apply { textSize = 32f }
+                    page.canvas.drawText("Probe and PROBE", 60f, 300f, font)
+                    page.canvas.drawText("Third probe", 60f, height - 400f, font)
+                }
                 if (paragraphs && height > 1000) {
                     // 两端相距超过一屏，只有把对侧文字带到当前视窗才能同时读到。
                     val paint = Paint().apply { textSize = 28f }
@@ -159,6 +192,54 @@ class InkSmoke {
             }
             tmp.outputStream().use { pdf.writeTo(it) }
         } finally { pdf.close() }
+        if (outline) {
+            PDDocument.load(tmp.readBytes()).use { document ->
+                val root = PDDocumentOutline()
+                document.documentCatalog.documentOutline = root
+                val part = PDOutlineItem().apply {
+                    title = "Study"
+                    setDestination(document.getPage(0))
+                }
+                root.addLast(part)
+                part.addLast(PDOutlineItem().apply {
+                    title = "Methods"
+                    action = PDActionGoTo().apply {
+                        destination = PDPageFitDestination().apply { page = document.getPage(1) }
+                    }
+                })
+                part.addLast(PDOutlineItem().apply { title = "No destination" })
+                root.addLast(PDOutlineItem().apply {
+                    title = "Conclusion"
+                    setDestination(document.getPage(count - 1))
+                })
+                document.save(tmp)
+            }
+        }
+        if (links) PDDocument.load(tmp.readBytes()).use { document ->
+            val first = document.getPage(0)
+            val target = PDPageXYZDestination().apply { page = document.getPage(1); top = 600 }
+            val end = PDPageFitDestination().apply { page = document.getPage(count - 1) }
+            val catalog = document.documentCatalog
+            catalog.names = PDDocumentNameDictionary(catalog).apply {
+                dests = PDDestinationNameTreeNode().apply { names = mapOf("last" to end) }
+            }
+            fun link(x: Float, configure: PDAnnotationLink.() -> Unit) {
+                first.annotations.add(PDAnnotationLink().apply {
+                    rectangle = PDRectangle(x, 100f, 250f, 200f)
+                    configure()
+                })
+            }
+            link(50f) { action = PDActionGoTo().apply { destination = target } }
+            link(650f) { destination = PDNamedDestination("last") }
+            link(350f) { action = PDActionURI().apply { uri = "https://example.invalid/" } }
+            link(350f) { destination = end; isHidden = true }
+            link(350f) { destination = PDPageFitDestination().apply { pageNumber = 99 } }
+            document.getPage(1).annotations.add(PDAnnotationLink().apply {
+                rectangle = PDRectangle(100f, 200f, 500f, 400f)
+                destination = end
+            })
+            document.save(tmp)
+        }
         id = library.importPdf(tmp, "$name.pdf", count)
         tmp.delete()
         context.getSharedPreferences("reader", 0).edit()
@@ -184,6 +265,495 @@ class InkSmoke {
 
     private fun openLibrary() = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+
+    @Test fun localPdfImport() {
+        val dir = File(context.cacheDir, "ink-camera/batch").apply { mkdirs() }
+        val created = mutableListOf<String>()
+        fun fixture(name: String, path: String): File {
+            createBook(name)
+            created += id
+            val copy = library.sourcePdf(library.book(id)!!)!!.copyTo(File(dir, path), overwrite = true)
+            library.deleteBook(id)
+            return copy
+        }
+        fun uri(file: File) = FileProvider.getUriForFile(context, "${context.packageName}.ink.camera", file)
+        val first = fixture("Fixture A", "Sample.pdf")
+        val duplicate = first.copyTo(File(dir, "Renamed.PDF"))
+        val bad = File(dir, "Broken.pdf").apply { writeText("not a PDF") }
+        val second = fixture("Fixture B", "other/Sample.pdf")
+        val replacement = fixture("Fixture C", "replacement.pdf")
+        val external = fixture("Fixture D", "External.pdf")
+        var multi = false
+        var cancelled = true
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_OPEN_DOCUMENT) return null
+                multi = intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false) &&
+                    intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.singleOrNull() == "application/pdf"
+                if (cancelled) return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                val clip = ClipData.newRawUri("PDF", uri(first))
+                for (file in listOf(bad, duplicate, second)) clip.addItem(ClipData.Item(uri(file)))
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().apply { clipData = clip })
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            openLibrary()
+            icon("添加 PDF")
+            instrumentation.waitForIdleSync()
+            assertTrue(multi)
+            assertNull(findFresh(By.text("导入结果"), 400))
+            cancelled = false
+            icon("添加 PDF")
+            text("成功 2 · 重复 1 · 失败 1")
+            text("Broken.pdf")
+            text("Renamed.PDF")
+            assertEquals(2, library.books().count { it.title == "Sample" })
+            assertEquals(1L, db.use { it.query("SELECT COUNT(*) FROM uploads WHERE content_hash=?", listOf(created[0])).rows.single()[0] })
+            // 删除已处理的输入；若重试时再次读取它们，成功与重复数都会改变。
+            listOf(first, duplicate, second).forEach { assertTrue(it.delete()) }
+            replacement.copyTo(bad, overwrite = true)
+            tap("重试失败项")
+            text("成功 3 · 重复 1 · 失败 0")
+            assertNull(findFresh(By.text("重试失败项"), 400))
+            tap("关闭")
+            text("Broken")
+            assertTrue(context.cacheDir.listFiles().orEmpty().none { it.name.startsWith("import-") })
+            context.startActivity(Intent(context, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                setDataAndType(uri(external), "application/pdf")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            text("External")
+            assertNull(findFresh(By.text("导入结果"), 400))
+            assertTrue(created.all { library.book(it)?.pageCount == 4 })
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            created.forEach { library.deleteBook(it) }
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun librarySelection() {
+        val names = listOf("Batch A", "Batch B", "Unselected")
+        val books = names.map { createBook(it); id }
+        val collection = library.createCollection("Test shelf")
+        try {
+            openLibrary()
+            checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "Batch"
+            // 两本目标书也存在于未筛选的列表，先等书架数量变为 2，避免误查上一次布局。
+            text("2")
+            text(names[0])
+            text(names[1])
+            assertNull(findFresh(By.text(names[2]), 400))
+            tap("多选")
+            tap(names[0])
+            text("已选 1 本")
+            tap(names[1])
+            text("已选 2 本")
+            tap("加入合集")
+            tap("Test shelf")
+            text("多选")
+            assertEquals(2, library.collections().single { it.collectionId == collection }.count)
+            icon("列表视图")
+            tap("多选")
+            tap("全选")
+            text("已选 2 本")
+            tap("阅读状态")
+            tap("标为读完")
+            text("多选")
+            assertEquals(listOf("done", "done", "unread"), books.map { library.book(it)!!.readingStatus })
+            tap("多选")
+            tap("全选")
+            tap("移出合集")
+            tap("Test shelf")
+            text("多选")
+            assertEquals(0, library.collections().single { it.collectionId == collection }.count)
+            tap("多选")
+            tap(names[1])
+            text("已选 1 本")
+            device.pressBack()
+            text("多选")
+            assertTrue(books.all { library.book(it) != null })
+        } finally {
+            library.deleteCollection(collection)
+            books.forEach { library.deleteBook(it) }
+        }
+    }
+
+    // 先停在长页中段。宿主强停后重启，核对对照模式的分母和页内偏移。
+    @Test fun libraryContinue() {
+        val prefs = context.getSharedPreferences("reader", 0)
+        val sample = "Continue sample"
+        val translation = "Long translation"
+        if (InstrumentationRegistry.getArguments().getString("resume") != "yes") {
+            createBook(translation, secondPageHeight = 4000, count = 6)
+            val translatedId = id
+            createBook(sample, secondPageHeight = 4000)
+            addTranslation("continue-job", translatedId)
+            library.updateReadingStatus(id, "done")
+            library.updateReadingStatus(id, "unread")
+            open(sample)
+            tap("对照")
+            page("译文第 1 页", dual = true)
+            tap("1 / 6")
+            text("跳转到指定页")
+            checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "2"
+            tap("跳转")
+            text("2 / 6")
+            val box = page("原文第 2 页", dual = true)
+            // 阅读模式下长按拖动会触发框选，使用普通滑动并等待惯性滚动结束。
+            assertTrue(device.swipe(box.centerX(), box.bottom - 100, box.centerX(), box.centerY(), 100))
+            SystemClock.sleep(900)
+            text("2 / 6")
+            val fraction = prefs.getFloat("$id.fraction", 0f)
+            assertTrue("page fraction $fraction", fraction in 0.04f..0.8f)
+            assertEquals(1, prefs.getInt("$id.page", -1))
+            assertEquals("unread", library.book(id)!!.readingStatus)
+            assertTrue(context.getSharedPreferences("qa", 0).edit().putFloat("before", fraction).commit())
+            return
+        }
+        id = library.books().single { it.title == sample }.documentId
+        val before = context.getSharedPreferences("qa", 0).getFloat("before", -1f)
+        assertTrue(before > 0f)
+        openLibrary()
+        text("继续阅读")
+        awaitNodes(By.text("对照 2 / 6 页"), 2)
+        icon("列表视图")
+        instrumentation.waitForIdleSync()
+        awaitNodes(By.text("对照 2 / 6 页"), 2)
+        tap("继续阅读")
+        text("2 / 6")
+        page("译文第 2 页", dual = true)
+        page("原文第 2 页", dual = true)
+        assertEquals(before, prefs.getFloat("$id.fraction", 0f), 0.003f)
+        assertEquals("unread", library.book(id)!!.readingStatus)
+        icon("返回")
+        text("继续阅读")
+        library.books().filter { it.title == sample || it.title == translation }.forEach { library.deleteBook(it.documentId) }
+    }
+
+    @Test fun readerOutline() {
+        createBook("Longer PDF", count = 6)
+        val translated = id
+        try {
+            createBook(secondPageHeight = 5000, outline = true)
+            addTranslation("outline-job", translated)
+            open()
+            tap("原文")
+            page(dual = false)
+            val file = checkNotNull(library.sourcePdf(checkNotNull(library.book(id))))
+            PdfDocumentHolder(file).use { reader ->
+                val chapters = runBlocking { reader.readOutline() }.chapters
+                assertEquals(listOf(0, 1, null, 3), chapters.map { it.page })
+                assertEquals(listOf(0, 1, 1, 0), chapters.map { it.depth })
+            }
+            icon("打开侧栏")
+            tap("目录")
+            text("Methods")
+            text("无页码")
+            icon("折叠Study")
+            desc("展开Study")
+            assertNull(findFresh(By.text("Methods"), 300))
+            icon("展开Study")
+            tap("Methods")
+            text("2 / 4")
+            val box = page("原文第 2 页", dual = false)
+            assertTrue(device.swipe(box.centerX(), box.bottom - 100, box.centerX(), box.centerY(), 90))
+            SystemClock.sleep(900)
+            val prefs = context.getSharedPreferences("reader", 0)
+            val before = prefs.getFloat("$id.fraction", 0f)
+            assertTrue("scrolled $before", before in 0.01f..0.9f)
+            icon("打开侧栏")
+            assertTrue(text("Methods").visibleBounds.intersectsVertically(text("当前").visibleBounds))
+            tap("Conclusion")
+            text("4 / 4")
+            icon("打开侧栏")
+            text("阅读侧栏")
+            // 单栏与侧栏都有栏位按钮，选择侧栏内靠下的一组。
+            device.findObjects(By.text("译文")).maxBy { it.visibleBounds.top }.click()
+            text("共 6 页")
+            text("这份 PDF 没有内置目录，可用缩略图翻页。")
+            tap("缩略图")
+            icon("译文第 6 页缩略图")
+            page("译文第 6 页", dual = false)
+            text("6 / 6")
+            tap("返回原处")
+            page("原文第 4 页", dual = false)
+            text("4 / 4")
+            tap("返回原处")
+            page("原文第 2 页", dual = false)
+            text("2 / 4")
+            assertEquals(before, prefs.getFloat("$id.fraction", 0f), 0.003f)
+            tap("返回原处")
+            page(dual = false)
+            assertNull(findFresh(By.text("返回原处"), 300))
+        } finally { library.deleteBook(translated) }
+    }
+
+    private fun Rect.intersectsVertically(other: Rect) = top < other.bottom && bottom > other.top
+
+    @Test fun readerScannedPages() {
+        createBook(count = 24, blankPage = 1, scanned = true)
+        open()
+        page()
+        icon("打开侧栏")
+        tap("目录")
+        text("这份 PDF 没有内置目录，可用缩略图翻页。")
+        tap("搜索")
+        checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "Scan"
+        text("原文没有可提取的文字层，扫描件需先做 OCR。")
+        tap("缩略图")
+        desc("原文第 1 页缩略图")
+        assertNull(findFresh(By.desc("原文第 24 页缩略图"), 250))
+        icon("原文第 3 页缩略图")
+        text("3 / 24")
+        page("原文第 3 页")
+        tap("返回原处")
+        text("1 / 24")
+        page()
+    }
+
+    @Test fun readerSearch() {
+        createBook("Parallel", secondPageHeight = 5000, count = 6, repeated = true)
+        val translated = id
+        try {
+            createBook(secondPageHeight = 5000, repeated = true)
+            addTranslation("search-job", translated)
+            open()
+            tap("对照")
+            page(dual = true)
+            val file = checkNotNull(library.sourcePdf(checkNotNull(library.book(id))))
+            PdfDocumentHolder(file).use { reader ->
+                val hits = runBlocking { reader.searchPdf(BookPane.SOURCE, "probe") }.hits
+                assertEquals(listOf(1, 1, 1), hits.map { it.page })
+                val boxes = hits.map { it.boxes.single() }
+                assertTrue("glyph positions $boxes", boxes[0].left in .05f..0.08f &&
+                    boxes[0].right < boxes[1].left && boxes[2].center.y in .89f..0.94f)
+            }
+            icon("打开侧栏")
+            checkNotNull(findFresh(By.clazz("android.widget.EditText"))).text = "probe"
+            text("找到 6 处匹配")
+            tap("原文第 2 页 · 第 1 处")
+            text("1 / 6 处")
+            val activeSource = "原文第 2 页有 3 处搜索标记，包含当前匹配"
+            page(activeSource, dual = true)
+            icon("下一处")
+            text("2 / 6 处")
+            icon("下一处")
+            text("3 / 6 处")
+            page(activeSource, dual = true)
+            val prefs = context.getSharedPreferences("reader", 0)
+            assertTrue("third hit not visible", prefs.getFloat("$id.fraction", 0f) > 0.4f)
+            icon("下一处")
+            text("4 / 6 处")
+            page("译文第 2 页有 3 处搜索标记，包含当前匹配", dual = true)
+            desc("原文第 2 页有 3 处搜索标记")
+            icon("上一处")
+            text("3 / 6 处")
+            tap("返回原处")
+            page(dual = true)
+            text("1 / 6")
+            assertNull(findFresh(By.desc("下一处"), 300))
+            icon("打开侧栏")
+            tap("原文第 2 页 · 第 1 处")
+            icon("上一处")
+            text("6 / 6 处")
+            icon("关闭搜索标记")
+            assertNull(findFresh(By.desc("下一处"), 300))
+            assertNull(findFresh(By.descContains("处搜索标记"), 300))
+            tap("返回原处")
+            page(dual = true)
+        } finally { library.deleteBook(translated) }
+    }
+
+    @Test fun readerLinks() {
+        createBook("Link translation", count = 6, links = true)
+        val other = id
+        try {
+            createBook(secondPageHeight = 5000, links = true)
+            addTranslation("links-job", other)
+            open()
+            val file = checkNotNull(library.sourcePdf(checkNotNull(library.book(id))))
+            PdfDocumentHolder(file).use { holder ->
+                val links = runBlocking { holder.readLinks(0) }
+                assertEquals(listOf(1, 3), links.map { it.target.page })
+                assertEquals(.88f, links.first().target.fraction, .001f)
+                assertEquals(3, runBlocking { holder.readLinks(1) }.single().target.page)
+            }
+            fun follow(box: Rect, percent: Int) {
+                assertTrue(device.click(box.left + box.width() * percent / 100, box.centerY()))
+            }
+            follow(page("译文第 1 页", dual = false), 75)
+            text("6 / 6")
+            page("译文第 6 页", dual = false)
+            tap("返回原处")
+            page("译文第 1 页", dual = false)
+            tap("对照")
+            follow(page(dual = true), 18)
+            text("2 / 6")
+            page("原文第 2 页", dual = true)
+            val fraction = context.getSharedPreferences("reader", 0).getFloat("$id.fraction", 0f)
+            assertTrue("expected link to land inside page: $fraction", fraction > .25f)
+            tap("返回原处")
+            follow(page("译文第 1 页", dual = true), 75)
+            text("6 / 6")
+            page("译文第 6 页", dual = true)
+            tap("返回原处")
+            page(dual = true)
+            assertTrue(strokes().isEmpty())
+        } finally { library.deleteBook(other) }
+    }
+
+    @Test fun readerImmersive() {
+        createBook(links = true, paragraphs = true)
+        addTranslation("immersive-job")
+        open()
+        tap("对照")
+        page(dual = true)
+        icon("打开侧栏")
+        tap("沉浸阅读")
+        text("退出沉浸")
+        assertNull(findFresh(By.desc("手写批注"), 250))
+        assertNull(findFresh(By.desc("添加资料"), 250))
+        val box = page(dual = true)
+        assertTrue(device.click(box.left + box.width() * 3 / 4, box.centerY()))
+        text("返回原处")
+        page("译文第 4 页", dual = true)
+        tap("返回原处")
+        val first = page(dual = true)
+        // 段落末尾位于链接区域外。单击继续触发对照，双击、长按和笔尖行为由原有回归覆盖。
+        assertTrue(device.click(first.left + first.width() / 6, first.top + first.height() * 308 / 400))
+        text("再点高亮文字打开菜单")
+        tap("退出沉浸")
+        desc("手写批注")
+        desc("添加资料")
+        icon("打开侧栏")
+        tap("沉浸阅读")
+        text("退出沉浸")
+        device.pressBack()
+        desc("手写批注")
+        write()
+        icon("更多工具")
+        tap("搜索与书签")
+        text("阅读侧栏")
+        assertNull(findFresh(By.text("沉浸阅读"), 250))
+        icon("收起侧栏")
+        assertTrue(strokes().isEmpty())
+        draw(page(dual = true), .5f, MotionEvent.TOOL_TYPE_STYLUS)
+        awaitStrokes(1)
+        page(dual = true)
+        assertNull(findFresh(By.text("返回原处"), 250))
+    }
+
+    @Test fun readerSummarySkins() {
+        createBook()
+        open()
+        icon("打开侧栏")
+        tap("汇总")
+        text("还没有摘录")
+        // Compose 的文字子节点始终可用，直接验证禁用的按钮不会调起文件选择器。
+        val monitor = instrumentation.addMonitor(android.content.IntentFilter(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addDataType("text/markdown")
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }, Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true)
+        try {
+            tap("导出 Markdown")
+            instrumentation.waitForIdleSync()
+            assertEquals(0, monitor.hits)
+            text("还没有摘录")
+        } finally { instrumentation.removeMonitor(monitor) }
+        icon("收起侧栏")
+        icon("返回")
+        text(title)
+        library.addFavorite(id, 2, BookPane.SOURCE, "Saved bookmark", "")
+        mark("Missing translation", "translated", 1, .5)
+        val original = SkinState.current.value
+        try {
+            open()
+            for (skin in RetainSkins) {
+                SkinState.set(context, skin.id)
+                instrumentation.waitForIdleSync()
+                icon("打开侧栏")
+                tap("汇总")
+                text("仅供查看 · 本机没有这一页")
+                tap("Missing translation")
+                text("阅读侧栏")
+                text("导出 Markdown")
+                tap("Saved bookmark")
+                page("原文第 3 页", dual = false)
+                icon("打开侧栏")
+                tap("沉浸阅读")
+                text("退出沉浸")
+                tap("返回原处")
+                page(dual = false)
+                tap("退出沉浸")
+                desc("手写批注")
+            }
+        } finally { SkinState.set(context, original) }
+    }
+
+    @Test fun readerSummary() {
+        createBook("Other notes")
+        val other = id
+        library.addFavorite(other, 1, BookPane.SOURCE, "Not this paper", "")
+        val dir = File(context.cacheDir, "ink-camera").apply { mkdirs() }
+        val file = File.createTempFile("summary-", ".md", dir).apply { writeText("unchanged") }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.ink.camera", file)
+        var cancelled = true
+        val monitor = object : Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CREATE_DOCUMENT) return null
+                assertEquals("text/markdown", intent.type)
+                assertEquals("$title.md", intent.getStringExtra(Intent.EXTRA_TITLE))
+                if (cancelled) return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+            }
+        }
+        instrumentation.addMonitor(monitor)
+        try {
+            createBook(secondPageHeight = 5000)
+            addTranslation("summary-job")
+            library.addFavorite(id, 2, BookPane.TRANSLATED, "Quote three", "这是笔记")
+            library.addFavorite(id, 0, BookPane.SOURCE, "First bookmark", "")
+            mark("Middle highlight", "source", 2, .81)
+            mark("Long quote", "translated", 4, .2)
+            val full = "内容".repeat(400) + "结尾"
+            db.use { it.exec("UPDATE item_annotations SET quote_exact=? WHERE item_id='Long quote'", listOf(full)) }
+            open()
+            page("译文第 1 页", dual = false)
+            icon("打开侧栏")
+            tap("汇总")
+            text("共 4 条")
+            assertTrue(text("First bookmark").visibleBounds.top < text("Middle highlight").visibleBounds.top)
+            tap("Middle highlight")
+            page("原文第 2 页", dual = false)
+            assertTrue(context.getSharedPreferences("reader", 0).getFloat("$id.fraction", 0f) > .4f)
+            tap("返回原处")
+            page("译文第 1 页", dual = false)
+            icon("打开侧栏")
+            tap("这是笔记")
+            page("译文第 3 页", dual = false)
+            icon("打开侧栏")
+            tap("导出 Markdown")
+            instrumentation.waitForIdleSync()
+            assertEquals("unchanged", file.readText())
+            cancelled = false
+            tap("导出 Markdown")
+            text("Markdown 已保存")
+            val output = file.readText()
+            assertTrue(output.startsWith("# $title\n"))
+            assertEquals(listOf(1, 2, 3, 4).map { "## 第 $it 页" }, output.lines().filter { it.startsWith("## ") })
+            assertTrue(output.contains("原文 · 书签") && output.contains("译文 · 笔记"))
+            assertTrue(output.contains("Quote three") && output.contains("这是笔记"))
+            assertTrue(output.contains("Middle highlight") && output.contains(full))
+            assertTrue(!output.contains("Not this paper"))
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            file.delete()
+            library.deleteBook(other)
+        }
+    }
 
     @Test fun libraryThumbnails() {
         createBook(selectionSample = true, secondPageHeight = 1600)
@@ -247,9 +817,25 @@ class InkSmoke {
     }
 
     private fun text(name: String) = checkNotNull(findFresh(By.text(name))) { "no text $name" }
+    // 替换列表或关闭弹窗时无障碍树会暂时清空，等目标节点全部出现后再点按。
+    private fun awaitNodes(selector: BySelector, expected: Int): List<UiObject2> {
+        val end = SystemClock.uptimeMillis() + 4500
+        var nodes: List<UiObject2>
+        do {
+            refreshNodes()
+            nodes = device.findObjects(selector)
+            if (nodes.size == expected) return nodes
+            SystemClock.sleep(80)
+        } while (SystemClock.uptimeMillis() < end)
+        error("Expected $expected nodes for $selector, found ${nodes.size}")
+    }
     private fun desc(name: String) = checkNotNull(findFresh(By.desc(name))) { "no description $name" }
     private fun tap(name: String) { text(name).click() }
     private fun icon(name: String) { desc(name).click() }
+    private fun openReaderAi() {
+        // 宽屏工具栏显示带文字的按钮，窄屏使用图标的无障碍描述。
+        (findFresh(By.text("AI 问答"), 350) ?: desc("AI 问答")).click()
+    }
     private fun refreshNodes() {
         if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.clearCache()
     }
@@ -814,7 +1400,7 @@ class InkSmoke {
             try {
                 ai.saveSettings("custom", "http://127.0.0.1:${server.localPort}/v1", "test", AiProviders.PROTOCOL_RESPONSES, "unused")
                 open()
-                icon("AI 问答")
+                openReaderAi()
                 tap(name)
                 checkNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 3000)).text = question
                 server.sendInParts("##", answer) {
@@ -822,7 +1408,8 @@ class InkSmoke {
                     text("停止")
                     text(question)
                 }
-                desc("复制")
+                desc("发送")
+                text("复制")
                 text("阅读要点")
                 text("结论")
                 text("val x = 42")
@@ -891,14 +1478,15 @@ class InkSmoke {
             try {
                 ai.saveSettings("custom", "http://127.0.0.1:${server.localPort}/v1", "test", AiProviders.PROTOCOL_RESPONSES, "unused")
                 val activity = open()
-                icon("AI 问答")
+                openReaderAi()
                 tap(name)
                 checkNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 3000)).text = question
                 server.sendInParts(partial, answer) {
                     awaitMath(activity, "q('.mfrac') && q('.sqrt') && !q('.mtable') && root.textContent.includes('pmatrix')")
                     text("停止")
                 }
-                desc("复制")
+                desc("发送")
+                text("复制")
                 val done = "q('.mfrac') && q('.sqrt') && document.querySelectorAll('.display .mtable').length === 2 && " +
                     "q('msubsup') && q('munderover') && q('msup') && q('math') && !q('img') && " +
                     "root.textContent.includes('badCommand') && document.fonts.check('16px KaTeX_Main')"
@@ -909,7 +1497,7 @@ class InkSmoke {
                 text("新对话")
                 tap(name)
                 awaitMath(activity, done)
-                icon("复制")
+                tap("复制")
                 instrumentation.runOnMainSync {
                     val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                     assertEquals(answer, clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
@@ -932,7 +1520,7 @@ class InkSmoke {
         createBook()
         open()
         val full = page()
-        icon("AI 问答")
+        openReaderAi()
         val chat = text("新对话").visibleBounds
         val split = page()
         val panelWidth = full.width() - split.width()
@@ -954,7 +1542,7 @@ class InkSmoke {
         open()
         jump(1, 2)
         val full = page("译文第 2 页")
-        icon("AI 问答")
+        openReaderAi()
         tap(conversation)
         val split = page("译文第 2 页")
         fun checkConversation() {
@@ -1753,8 +2341,12 @@ class InkSmoke {
         tap("删除")
         text("删除《$title》?")
         tap("删除")
-        assertTrue(device.wait(Until.gone(By.text(title)), 4500))
+        // 确认弹窗会遮住书名。等异步删除落库并回到书架，再检查续读和书卡均已消失。
+        val deadline = SystemClock.uptimeMillis() + 4500
+        while (library.book(id) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(80)
         assertNull(library.book(id))
+        text("全部书库")
+        awaitNodes(By.text(title), 0)
         val leftOver = db.use {
             it.query("SELECT count(*) FROM local_ink_strokes WHERE document_id=?", listOf(id)).rows.single()[0]
         }
@@ -2024,9 +2616,7 @@ class InkSmoke {
             tap("高亮")
             text(second.quote)
             fun removeLast() {
-                refreshNodes()
-                val buttons = device.findObjects(By.desc("移除平板高亮"))
-                assertEquals(2, buttons.size)
+                val buttons = awaitNodes(By.desc("移除平板高亮"), 2)
                 buttons.maxBy { it.visibleBounds.top }.click()
                 text("移除原文第 1 页的高亮？")
             }
@@ -2113,7 +2703,7 @@ class InkSmoke {
                 .setBody(delta("partial") + "data: {\"type\":\"response.incomplete\"}\n\n"))
             server.enqueue(MockResponse().setBody("""{"output_text":"retry complete"}"""))
             open(book)
-            icon("AI 问答")
+            openReaderAi()
             tap("可停止的回答")
             fun send(question: String) {
                 val field = By.clazz("android.widget.EditText")
@@ -2160,7 +2750,7 @@ class InkSmoke {
             withSelectionServer { server ->
                 open("05")
                 tap("对照")
-                icon("AI 问答")
+                openReaderAi()
                 tap("论文上下文测试")
                 text("随问题发送可用的原译文首页摘录及摘要")
                 val summary = "总结这篇论文的核心贡献"
@@ -2232,7 +2822,7 @@ class InkSmoke {
             repeat(3) { server.enqueue(MockResponse().setResponseCode(503)) }
             server.enqueue(MockResponse().setBody("""{"output_text":"Last answer"}"""))
             open(book)
-            icon("AI 问答")
+            openReaderAi()
             tap("失败历史")
             val field = "android.widget.EditText"
             fun send(value: String) {
@@ -2290,7 +2880,7 @@ class InkSmoke {
                 server.enqueue(MockResponse().setBody(JSONObject().put("output_text", result).toString()))
                 open()
                 jump(1, 2)
-                icon("AI 问答")
+                openReaderAi()
                 tap("指定页提问")
                 fun fields(): List<UiObject2> {
                     refreshNodes()
@@ -2328,6 +2918,11 @@ class InkSmoke {
                 text("3 / 4")
                 page("原文第 3 页", dual = false)
                 desc("发送")
+                tap("返回原处")
+                text("2 / 4")
+                page("译文第 2 页", dual = false)
+                tap("查看原文第 3 页")
+                page("原文第 3 页", dual = false)
                 val conversation = library.conversations().single { it.documentId == id }
                 assertEquals(listOf(question, result), library.messages(conversation.conversationId).map { it.content })
                 device.pressBack()
@@ -2393,7 +2988,7 @@ class InkSmoke {
             checkNotNull(findFresh(By.clazz("android.widget.EditText").textContains("My draft")))
             tap("取消")
             text("没有符合条件的收藏")
-            icon("清除笔记搜索")
+            icon("清除搜索")
             tap("重要")
             text("Remote edit")
             icon("删除收藏")
@@ -2445,6 +3040,8 @@ class InkSmoke {
                 assertTrue(device.wait(Until.gone(By.desc("关闭段落菜单")), 2000))
                 menu()
                 tap("复制双语")
+                // 剪贴板先更新，菜单淡出后才会把下一次点按交给正文。
+                assertTrue(device.wait(Until.gone(By.desc("关闭段落菜单")), 2000))
                 instrumentation.runOnMainSync {
                     val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                     val copy = clipboard?.primaryClip?.getItemAt(0)?.text.toString()
@@ -2594,7 +3191,7 @@ class InkSmoke {
             assertEquals(moved.width() / 2f, b.centerX().toFloat(), 3f)
             val fraction = context.getSharedPreferences("reader", 0).getFloat("$id.fraction", 0f)
             assertTrue("expected lower part of tall sheet, got $fraction", fraction in 0.55f..0.8f)
-            icon("AI 问答")
+            openReaderAi()
             text("新对话")
             page("原文第 2 页", dual = true)
             page("译文第 2 页", dual = true)

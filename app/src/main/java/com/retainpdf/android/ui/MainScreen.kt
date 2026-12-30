@@ -1,6 +1,5 @@
 package com.retainpdf.android.ui
 
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -20,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -39,7 +40,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -82,9 +82,14 @@ fun MainScreen(vm: AppViewModel) {
     val keyboard = LocalSoftwareKeyboardController.current
     val snackbar = remember { SnackbarHostState() }
     val toast by vm.toast.collectAsState()
-    val importing by vm.importing.collectAsState()
+    val localImport by vm.localImport.collectAsState()
+    val importing = localImport as? LocalImport.Running
+    // 批量导入期间仍可浏览书库。其它弹窗关闭后再展示结果，避免遮住正在编辑的内容。
+    val report = (localImport as? LocalImport.Complete)?.takeIf {
+        renameTarget == null && deleteTarget == null && membershipTarget == null &&
+            backupTarget == null && modelPicker == null && favoriteAction == null && !showGitHub
+    }
     val syncStatus by vm.sync.status.collectAsState()
-    val context = LocalContext.current
     val skin = LocalRetainColors.current
 
     LaunchedEffect(toast) {
@@ -94,18 +99,10 @@ fun MainScreen(vm: AppViewModel) {
         }
     }
 
-    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            var filename = "document.pdf"
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (index >= 0 && cursor.moveToFirst()) filename = cursor.getString(index)
-            }
-            if (!filename.lowercase().endsWith(".pdf")) filename += ".pdf"
-            vm.importPdf(uri, filename)
-        }
+    val pdfPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), vm::importPdfs)
+    val openPicker: () -> Unit = {
+        if (localImport == null) pdfPicker.launch(arrayOf("application/pdf"))
     }
-    val openPicker: () -> Unit = { pdfPicker.launch(arrayOf("application/pdf")) }
 
     val currentReader = readerBook
     if (currentReader != null) {
@@ -116,7 +113,7 @@ fun MainScreen(vm: AppViewModel) {
         return
     }
 
-    val background = if (modelPicker == null && backupTarget == null && !showGitHub) Modifier else {
+    val background = if (modelPicker == null && backupTarget == null && !showGitHub && report == null) Modifier else {
         Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
     }
     // 把浮动栏交给列表绘制。进入聊天时不占输入区，弹窗也能盖住整条浮动栏。
@@ -132,9 +129,10 @@ fun MainScreen(vm: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (importing) {
-                Box(Modifier.size(RetainSize.touch), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = skin.accent)
+            if (importing != null) {
+                Column(Modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = skin.accent)
+                    Text("${importing.current} / ${importing.total}", color = skin.accent, fontSize = 11.sp)
                 }
             } else {
                 RetainDockButton(RetainIcons.Plus, "添加 PDF", onClick = openPicker, primary = true)
@@ -183,7 +181,7 @@ fun MainScreen(vm: AppViewModel) {
                                 onDeleteBook = { deleteTarget = it },
                                 onManageCollections = { membershipTarget = it },
                                 onBackup = { backupTarget = BackupScope(it.documentId, it.title) },
-                                onImport = openPicker,
+                                onImport = openPicker.takeIf { importing == null },
                             )
                             Box(
                                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(130.dp)
@@ -233,6 +231,7 @@ fun MainScreen(vm: AppViewModel) {
         favoriteAction?.let { FavoriteActionDialog(vm, it) { favoriteAction = null } }
         backupTarget?.let { AnnotationBackupDialog(vm, it) { backupTarget = null } }
         if (showGitHub) GitHubPapersDialog(vm, onClose = { showGitHub = false })
+        if (report != null) ImportReportDialog(report, vm::retryFailedImports, vm::dismissImport)
     }
 
     renameTarget?.let { target ->
@@ -256,6 +255,34 @@ fun MainScreen(vm: AppViewModel) {
     }
     membershipTarget?.let { target ->
         MembershipDialog(vm, target, onDismiss = { membershipTarget = null })
+    }
+}
+
+@Composable
+private fun ImportReportDialog(report: LocalImport.Complete, onRetry: () -> Unit, onClose: () -> Unit) {
+    val skin = LocalRetainColors.current
+    val groups = remember(report) { report.files.groupBy { it.outcome } }
+    RetainDialog(
+        title = "导入结果", dismissLabel = "关闭", onDismiss = onClose,
+        confirmLabel = if (report.failures.isNotEmpty()) "重试失败项" else null,
+        onConfirm = onRetry, scrollContent = false,
+    ) {
+        Text(ImportOutcome.entries.joinToString(" · ") { "${it.label} ${groups[it].orEmpty().size}" })
+        LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (outcome in listOf(ImportOutcome.FAILED, ImportOutcome.DUPLICATE, ImportOutcome.ADDED)) {
+                val files = groups[outcome] ?: continue
+                item {
+                    Text(outcome.label, color = if (outcome == ImportOutcome.FAILED) skin.danger else skin.accent,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+                }
+                items(files) { file ->
+                    Column {
+                        Text(file.name)
+                        file.error?.let { Text(it, color = skin.muted, fontSize = 12.sp) }
+                    }
+                }
+            }
+        }
     }
 }
 

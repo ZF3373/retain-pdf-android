@@ -4,9 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-retainpdf-data = { path = "../../../../retain-pdf-release/backend/packages/retainpdf-data" }
+retainpdf-core = { path = "../../../../retain-pdf-release/backend/packages/retainpdf-core" }
+retainpdf-db = { path = "../../../../retain-pdf-release/database/retainpdf-db" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+tracing = "0.1"
 anyhow = "1"
 fastrand = "2"
 chrono = "0.4"

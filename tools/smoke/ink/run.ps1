@@ -35,6 +35,12 @@ function Invoke-InkTests([string[]]$Methods, [string]$Resume = "no", [string]$De
     }
 }
 
+function Test-LibraryContinue {
+    Invoke-InkTests -Methods libraryContinue
+    Invoke-InkAdb shell am force-stop $package
+    Invoke-InkTests -Methods libraryContinue -Resume yes
+}
+
 function Test-InkTransfer([string]$ApkRoot) {
     $peerPackages = @()
     $files = "/sdcard/Android/data/$package/files"
@@ -93,9 +99,15 @@ try {
         return
     }
     if ($Methods) {
-        Invoke-InkTests -Methods $Methods
+        if ($Methods -contains "libraryContinue") { Test-LibraryContinue }
+        $otherMethods = @($Methods | Where-Object { $_ -ne "libraryContinue" })
+        if ($otherMethods) { Invoke-InkTests -Methods $otherMethods }
         return
     }
+    Test-LibraryContinue
+    Invoke-InkTests -Methods localPdfImport,librarySelection
+    Invoke-InkTests -Methods readerOutline,readerScannedPages,readerSearch
+    Invoke-InkTests -Methods readerImmersive,readerLinks,readerSummary,readerSummarySkins
     Invoke-InkTests -Methods libraryThumbnails,input,penDynamics,penStability,penMicroMoves,batchedPenPressure,penPressureDirections,continuousPen,isolation,twoFingerScroll,twoFingerFling,twoFingerAcrossColumns,zoomedScroll,pinchAndRotate,penZoom,workspace,tabPositions,media,landscapeAiPanel,landscapeAiModeSwitch,streamingMarkdown,streamingMath,selectedTextQuestion,selectedFormulaQuestion,selectionCancelAndInk,linkedReading,linkedUnequalHeights,linkedParagraphs,linkedDistantParagraphs,linkedSplitParagraphs,paragraphActions,stopAndRetryStream,syncedHighlights,translationHighlightGuards,persistentHighlights,manageNotes,pageQuestion,readerPaperContext,paperContextScope,failedPageHistory,annotationBackup,githubPapers,githubDrive
     if ($SilentRecording) { Invoke-InkTests -Methods recording }
     Invoke-InkTests -Methods reopen

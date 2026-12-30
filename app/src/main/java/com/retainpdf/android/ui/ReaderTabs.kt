@@ -35,6 +35,7 @@ internal class ReaderTabs(val tools: InkTools, initial: ReaderRequest) {
     var library by mutableStateOf(emptyList<BookRow>())
     var opened by mutableStateOf(emptyList<BookRow>())
     var picking by mutableStateOf(false)
+    var immersive by mutableStateOf(false)
     private val histories = mutableMapOf<String, Pair<String?, ReaderInk>>()
 
     fun ink(vm: AppViewModel, job: String?): ReaderInk {
@@ -73,7 +74,7 @@ internal fun ReaderWorkspace(vm: AppViewModel, tabs: ReaderTabs, content: @Compo
     }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            TabStrip(tabs)
+            if (!tabs.immersive) TabStrip(tabs)
             Box(Modifier.weight(1f)) {
                 key(current.documentId) { content(current) }
             }

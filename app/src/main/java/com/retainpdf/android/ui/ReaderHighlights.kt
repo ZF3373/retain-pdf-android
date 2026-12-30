@@ -71,6 +71,15 @@ internal fun HighlightOverlay(items: List<BookHighlight>) {
     }
 }
 
+internal fun BookHighlight.unavailableReason(pages: ReaderPages) = when {
+    page !in 0 until pages.count(ReaderMode.single(pane)) -> "本机没有这一页"
+    translationIssue == TranslationIssue.PREVIOUS_PDF -> "当前打开的是上一版译文"
+    translationIssue == TranslationIssue.FILE_CHANGED -> "译文文件已变化，请重新打开文档"
+    unknownVersion -> "译文版本无法确认"
+    rects.isEmpty() -> "缺少有效坐标"
+    else -> null
+}
+
 @Composable
 internal fun HighlightList(
     highlights: ReaderHighlights?, pages: ReaderPages, onJump: (BookHighlight) -> Unit, onRemove: (BookHighlight) -> Unit,
@@ -84,14 +93,7 @@ internal fun HighlightList(
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(highlights.items, key = { it.id }) { item ->
-                    val reason = when {
-                        item.page !in 0 until pages.count(ReaderMode.single(item.pane)) -> "本机没有这一页"
-                        item.translationIssue == TranslationIssue.PREVIOUS_PDF -> "当前打开的是上一版译文"
-                        item.translationIssue == TranslationIssue.FILE_CHANGED -> "译文文件已变化，请重新打开文档"
-                        item.unknownVersion -> "译文版本无法确认"
-                        item.rects.isEmpty() -> "缺少有效坐标"
-                        else -> null
-                    }
+                    val reason = item.unavailableReason(pages)
                     Card(onClick = { onJump(item) }, enabled = reason == null, modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = skin.bg, disabledContainerColor = skin.bg)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

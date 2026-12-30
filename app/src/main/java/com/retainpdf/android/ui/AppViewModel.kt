@@ -12,6 +12,7 @@ import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AiSettings
 import com.retainpdf.android.core.ai.AiModelList
 import com.retainpdf.android.data.BookPane
+import com.retainpdf.android.data.BookEdit
 import com.retainpdf.android.data.BookHighlight
 import com.retainpdf.android.data.BookHighlights
 import com.retainpdf.android.data.BookNotes
@@ -23,6 +24,8 @@ import com.retainpdf.android.data.FavoriteRow
 import com.retainpdf.android.data.GlossaryRow
 import com.retainpdf.android.data.Library
 import com.retainpdf.android.data.MessageRow
+import com.retainpdf.android.data.readingExcerpts
+import com.retainpdf.android.data.writeReadingMarkdown
 import com.retainpdf.android.data.TranslationPdf
 import com.retainpdf.android.sync.SyncManager
 import kotlinx.coroutines.CancellationException
@@ -34,7 +37,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 internal data class StreamingReply(
     val conversationId: String, val text: String = "", val questionSaved: Boolean = false,
@@ -55,6 +57,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _highlightRevision = MutableStateFlow(0L)
     internal val highlightRevision: StateFlow<Long> = _highlightRevision
     val favorites: StateFlow<List<FavoriteRow>> = _favorites
+    internal var exportingMarkdown by mutableStateOf(false)
+        private set
     private val _glossaries = MutableStateFlow<List<GlossaryRow>>(emptyList())
     val glossaries: StateFlow<List<GlossaryRow>> = _glossaries
     private val _conversations = MutableStateFlow<List<ConversationRow>>(emptyList())
@@ -68,8 +72,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val aiTesting: StateFlow<Boolean> = _aiTesting
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast
-    private val _importing = MutableStateFlow(false)
-    val importing: StateFlow<Boolean> = _importing
+    private val _localImport = MutableStateFlow<LocalImport?>(null)
+    internal val localImport: StateFlow<LocalImport?> = _localImport
 
     // 连续两次筛选可能得到同一份书单（尤其是空列表），筛选控件仍需刷新。
     var searchQuery by mutableStateOf<String?>(null)
@@ -121,28 +125,45 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         reload()
     }
 
-    fun importPdf(uri: Uri, filename: String) {
+    /** 外部“打开方式”保持单文件提示，不打断正在查看的批量报告。 */
+    fun importPdf(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            _importing.value = true
-            var pending: File? = null
-            try {
-                val context = getApplication<Application>()
-                val temp = File.createTempFile("import-", ".pdf", context.cacheDir)
-                pending = temp
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    temp.outputStream().use { input.copyTo(it) }
-                } ?: throw IllegalStateException("无法读取所选文件")
-                val pageCount = PdfDocumentHolder(temp).use { it.pageCount }
-                val documentId = library.importPdf(temp, filename, pageCount)
-                reload()
-                _toast.value = "已导入《${library.book(documentId)?.title ?: filename}》,开启同步后其它设备可见"
-            } catch (e: Exception) {
-                _toast.value = "导入失败: ${e.message}"
-            } finally {
-                pending?.delete()
-                _importing.value = false
-            }
+            val file = getApplication<Application>().importLocalPdf(library, uri)
+            if (file.outcome == ImportOutcome.ADDED) reload()
+            toast(when (file.outcome) {
+                ImportOutcome.ADDED -> "已导入《${file.name}》"
+                ImportOutcome.DUPLICATE -> "书架已有《${file.name}》的相同内容"
+                ImportOutcome.FAILED -> "导入失败，${file.error}"
+            })
         }
+    }
+
+    internal fun importPdfs(uris: List<Uri>) {
+        if (uris.isEmpty() || _localImport.value != null) return
+        runImport(uris, emptyList())
+    }
+
+    internal fun retryFailedImports() {
+        val report = _localImport.value as? LocalImport.Complete ?: return
+        if (report.failures.isEmpty()) return
+        runImport(report.failures.map { it.uri }, report.files.filter { it.outcome != ImportOutcome.FAILED })
+    }
+
+    private fun runImport(uris: List<Uri>, retained: List<LocalPdfResult>) {
+        _localImport.value = LocalImport.Running(1, uris.size)
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val results = uris.mapIndexed { index, uri ->
+                _localImport.value = LocalImport.Running(index + 1, uris.size)
+                withContext(Dispatchers.IO) { context.importLocalPdf(library, uri) }
+            }
+            if (results.any { it.outcome == ImportOutcome.ADDED }) reload()
+            _localImport.value = LocalImport.Complete(retained + results)
+        }
+    }
+
+    internal fun dismissImport() {
+        if (_localImport.value is LocalImport.Complete) _localImport.value = null
     }
 
     fun deleteBook(documentId: String) {
@@ -160,12 +181,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun updateReadingStatus(documentId: String, status: String) {
+    internal fun editBooks(ids: Set<String>, edit: BookEdit) {
         viewModelScope.launch(Dispatchers.IO) {
-            library.updateReadingStatus(documentId, status)
+            try {
+                library.editBooks(ids, edit)
+                if (ids.size > 1) toast("已处理 ${ids.size} 本书")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast("未能保存，请检查书籍和合集是否仍在书库中")
+            }
             reload()
         }
     }
+
+    fun updateReadingStatus(documentId: String, status: String) =
+        editBooks(setOf(documentId), BookEdit.Status(status))
 
     fun touchOpened(documentId: String) {
         viewModelScope.launch(Dispatchers.IO) { library.touchOpened(documentId) }
@@ -193,12 +224,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setMembership(collectionId: String, documentId: String, member: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            library.setMembership(collectionId, documentId, member)
-            reload()
-        }
-    }
+    fun setMembership(collectionId: String, documentId: String, member: Boolean) =
+        editBooks(setOf(documentId), BookEdit.Membership(collectionId, member))
 
     internal fun addSourceHighlight(documentId: String, page: Int, quote: String, lines: List<androidx.compose.ui.geometry.Rect>) {
         changeHighlight {
@@ -237,6 +264,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _toast.value = "已收藏${pane.label}第 ${pageIdx + 1} 页的选段"
             } catch (e: Exception) {
                 _toast.value = "收藏失败，${e.message}"
+            }
+        }
+    }
+
+    internal fun exportMarkdown(documentId: String, destination: Uri) {
+        if (exportingMarkdown) return
+        exportingMarkdown = true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    // 文件选择期间可能发生同步。按原书 ID 重新读取，避免导出过期列表或截短的预览。
+                    val (title, entries) = db.use { sql ->
+                        val book = checkNotNull(library.book(documentId))
+                        val favorites = BookNotes(sql).list(documentId)
+                        val highlights = BookHighlights(sql).list(documentId, db.dataRoot, null, fullQuotes = true)
+                        book.title.ifBlank { book.sourceFilename } to readingExcerpts(favorites, highlights)
+                    }
+                    check(entries.isNotEmpty())
+                    val resolver = getApplication<Application>().contentResolver
+                    checkNotNull(resolver.openOutputStream(destination, "wt")).bufferedWriter(Charsets.UTF_8).use {
+                        it.writeReadingMarkdown(title, entries)
+                    }
+                }
+                toast("Markdown 已保存")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast("导出失败，请检查本书摘录和保存位置后重试")
+            } finally {
+                exportingMarkdown = false
             }
         }
     }

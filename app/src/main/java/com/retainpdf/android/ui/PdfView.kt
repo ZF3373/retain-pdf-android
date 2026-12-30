@@ -129,11 +129,11 @@ internal class PdfDocumentHolder(val file: File) : AutoCloseable {
             opened.st_size == disk.st_size && opened.st_mtime == disk.st_mtime
     }
 
-    suspend fun render(pageIndex: Int, widthPx: Int): RenderedPage = withContext(Dispatchers.IO) {
+    suspend fun render(pageIndex: Int, widthPx: Int, thumbnail: Boolean = false): RenderedPage = withContext(Dispatchers.IO) {
         synchronized(renderer) {
             ensureActive()
             renderer.openPage(pageIndex).use { page ->
-                val size = renderSize(page.width, page.height, widthPx)
+                val size = renderSize(page.width, page.height, widthPx, if (thumbnail) 384 else 4096)
                 val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
                 bitmap.eraseColor(android.graphics.Color.WHITE)
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -172,11 +172,11 @@ internal class PdfDocumentHolder(val file: File) : AutoCloseable {
 }
 
 // 长图页同样受像素总量和单边上限约束，避免按固定宽度分配超大位图。
-internal fun renderSize(width: Int, height: Int, viewportWidth: Int): IntSize {
+internal fun renderSize(width: Int, height: Int, viewportWidth: Int, maxSide: Int = 4096): IntSize {
     require(width > 0 && height > 0)
     val scale = minOf(
         viewportWidth * 1.25 / width,
-        4096.0 / maxOf(width, height),
+        maxSide.toDouble() / maxOf(width, height),
         sqrt(4_000_000.0 / (width.toDouble() * height)),
     )
     return IntSize((width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1))
@@ -316,15 +316,18 @@ internal fun PdfPages(
     state: LazyListState,
     ink: ReaderInk,
     highlights: ReaderHighlights?,
-    highlightJump: Int,
+    search: ReaderSearch,
+    jumpId: Int,
     selecting: Boolean,
     onSelection: (PdfSelection) -> Unit,
+    onLink: (ReaderPosition) -> Unit,
     onParagraph: (ParagraphTarget, ParagraphAction) -> Unit,
     modifier: Modifier = Modifier,
     onPageReady: ((BookPane, Int) -> Unit)? = null,
 ) {
     val total = maxOf(source?.pageCount ?: 0, translated?.pageCount ?: 0)
     val skin = LocalRetainColors.current
+    val navigate by rememberUpdatedState(onLink)
     var focused by remember(source, translated, state) { mutableStateOf<PageViewport?>(null) }
     var container by remember { mutableStateOf<LayoutCoordinates?>(null) }
     BoxWithConstraints(modifier.onGloballyPositioned { container = it }
@@ -343,15 +346,38 @@ internal fun PdfPages(
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             items(total) { page ->
-                val viewport = remember(source, translated, page, highlightJump) { PageViewport() }
+                val viewport = remember(source, translated, page, jumpId) { PageViewport() }
                 DisposableEffect(viewport) {
                     onDispose { if (focused === viewport) focused = null }
                 }
                 val link = state.takeIf { page < (source?.pageCount ?: 0) && page < (translated?.pageCount ?: 0) }
                 var paragraphs by remember(viewport) { mutableStateOf<ParagraphMap?>(null) }
-                LaunchedEffect(viewport.tap, selecting, ink.enabled, link) {
+                val links = remember(viewport) { mutableMapOf<BookPane, List<PdfLink>>() }
+                LaunchedEffect(viewport.tap, selecting, ink.enabled, state) {
                     val tap = viewport.tap ?: return@LaunchedEffect
-                    if (selecting || ink.enabled || link == null || source == null || translated == null) {
+                    if (selecting || ink.enabled) {
+                        viewport.clearFocus()
+                        return@LaunchedEffect
+                    }
+                    // 仅首次点按该页时读取内部链接。若没有命中，对照栏继续执行段落匹配。
+                    val holder = if (tap.pane == BookPane.SOURCE) source else translated
+                    val targets = links[tap.pane] ?: try {
+                        holder?.readLinks(page).orEmpty().also { links[tap.pane] = it }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) { emptyList() }
+                    if (viewport.tap !== tap) return@LaunchedEffect
+                    if (state.isScrollInProgress) {
+                        viewport.clearFocus()
+                        return@LaunchedEffect
+                    }
+                    val target = targets.firstOrNull { tap.point in it }
+                    if (target != null) {
+                        viewport.clearFocus()
+                        navigate(target.target)
+                        return@LaunchedEffect
+                    }
+                    if (link == null || source == null || translated == null) {
                         viewport.clearFocus()
                         return@LaunchedEffect
                     }
@@ -393,11 +419,11 @@ internal fun PdfPages(
                     }
                     if (source != null) {
                         PdfPage(source, BookPane.SOURCE, page, width, ink, slot(source, left), onPageReady,
-                            selecting, onSelection, viewport, link, highlights)
+                            selecting, onSelection, viewport, link, highlights, search)
                     }
                     if (translated != null) {
                         PdfPage(translated, BookPane.TRANSLATED, page, width, ink, slot(translated, right), onPageReady,
-                            selecting, onSelection, viewport, link, highlights)
+                            selecting, onSelection, viewport, link, highlights, search)
                     }
                 }
             }
@@ -426,7 +452,7 @@ private fun PdfPage(
     holder: PdfDocumentHolder, pane: BookPane, page: Int, width: Int, ink: ReaderInk, modifier: Modifier,
     onPageReady: ((BookPane, Int) -> Unit)?,
     selecting: Boolean, onSelection: (PdfSelection) -> Unit,
-    viewport: PageViewport, link: LazyListState?, highlights: ReaderHighlights?,
+    viewport: PageViewport, link: LazyListState?, highlights: ReaderHighlights?, search: ReaderSearch,
 ) {
     val skin = LocalRetainColors.current
     val label = pane.label
@@ -463,7 +489,7 @@ private fun PdfPage(
             else -> {
                 val sheet = remember(ink, pane, page) { ink.sheet(pane, page) }
                 ZoomablePage(image, "${label}第 ${page + 1} 页", ink, sheet, selecting, onSelection, viewport, link,
-                    highlights?.page(pane, page).orEmpty())
+                    highlights?.page(pane, page).orEmpty(), search)
             }
         }
     }
@@ -474,7 +500,7 @@ private fun PdfPage(
 private fun ZoomablePage(
     image: RenderedPage, description: String, ink: ReaderInk, sheet: ReaderInk.InkSheet,
     selecting: Boolean, onSelection: (PdfSelection) -> Unit,
-    viewport: PageViewport, link: LazyListState?, highlights: List<BookHighlight>,
+    viewport: PageViewport, link: LazyListState?, highlights: List<BookHighlight>, search: ReaderSearch,
 ) {
     var pageSize by remember { mutableStateOf(IntSize.Zero) }
     var pageLayout by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -494,7 +520,7 @@ private fun ZoomablePage(
                 fun relative(at: Offset) = Offset(at.x / size.width, at.y / size.height)
                 detectTapGestures(
                     onDoubleTap = { viewport.toggleZoom(if (link != null) relative(it) else Offset(0.5f, 0.5f)) },
-                    onTap = if (link == null || ink.enabled) null else { at ->
+                    onTap = if (ink.enabled) null else { at ->
                         val anchor = pageLayout?.takeIf { it.isAttached }?.localToRoot(at) ?: at
                         viewport.press(sheet.page.pane, sheet.page.index, viewport.pagePoint(relative(at)), anchor)
                     },
@@ -508,8 +534,11 @@ private fun ZoomablePage(
                 translationY = viewport.shift.y * size.height
             },
     ) {
-        Image(image.bitmap.asImageBitmap(), description, Modifier.fillMaxSize())
+        val matches = search.page(sheet.page.pane, sheet.page.index)
+        // 在原页面节点附加匹配状态，避免铺满页面的标记层遮挡其无障碍信息。
+        Image(image.bitmap.asImageBitmap(), description + matches?.description.orEmpty(), Modifier.fillMaxSize())
         HighlightOverlay(highlights)
+        if (matches != null) SearchOverlay(matches)
         if (link != null && !ink.enabled && !selecting) viewport.tap?.let { tap ->
             val paragraph = viewport.highlight?.get(sheet.page.pane)
             Canvas(Modifier.fillMaxSize()) {

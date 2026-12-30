@@ -275,6 +275,7 @@ fun RetainSegmented(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     stretch: Boolean = false,
+    labelPadding: Dp = 12.dp,
 ) {
     val skin = LocalRetainColors.current
     val shape = RoundedCornerShape(skin.btnRadius)
@@ -315,7 +316,7 @@ fun RetainSegmented(
                     .background(background, shape)
                     .clickable(interaction, indication = null, enabled = option.enabled) { onSelect(option.key) }
                     .defaultMinSize(minWidth = RetainSize.control, minHeight = 38.dp)
-                    .padding(horizontal = if (option.label != null) 12.dp else 0.dp),
+                    .padding(horizontal = if (option.label != null) labelPadding else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
