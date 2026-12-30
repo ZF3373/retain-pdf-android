@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -108,29 +106,36 @@ internal fun GitHubPapersDialog(
     }
 
     RetainDialog(
-        title = "同步 GitHub 论文",
+        title = "从 GitHub 导入 PDF",
         onDismiss = { if (idle) onClose() else client?.cancel() },
-        dismissLabel = if (client != null) "停止同步" else "关闭",
-        confirmLabel = if (idle) "保存并同步" else null,
+        dismissLabel = if (client != null) "停止导入" else "关闭",
+        confirmLabel = if (idle) "保存并导入" else null,
         onConfirm = { sync() },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (client != null) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (message.isNotEmpty()) Text(message)
-            Text("只读取 GitHub 上的 PDF，包含子目录。开启电脑版同步后，导入的论文也会同步到已配置的网盘。")
-            OutlinedTextField(source.repository, { source = source.copy(repository = it) },
-                label = { Text("仓库（owner/repo）") }, singleLine = true, enabled = idle, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(source.branch, { source = source.copy(branch = it) },
-                label = { Text("分支（留空用默认分支）") }, singleLine = true, enabled = idle, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(source.folder, { source = source.copy(folder = it) },
-                label = { Text("目录（留空用仓库根目录）") }, singleLine = true, enabled = idle, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(token, { token = it },
-                label = { Text(if (saved != null) "访问令牌（同一仓库留空复用）" else "GitHub 访问令牌") },
-                singleLine = true, enabled = idle, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = PasswordVisualTransformation())
+            Text("只读取 GitHub 上的 PDF，包含子目录。开启书库同步后，导入的论文也会同步到已配置的网盘。")
+            GitHubFields(source, { source = it }, token, { token = it }, saved != null, idle, "目录（留空用仓库根目录）")
             Text("请使用仅授权该仓库、Contents 只读的细粒度令牌。验证后加密保存在本机。")
-            if (saved != null && idle) TextButton(onClick = { clear() }) { Text("清除本机配置") }
+            if (saved != null && idle) RetainChip("清除本机配置", selected = false, onClick = { clear() })
         }
     }
+}
+
+@Composable
+internal fun GitHubFields(
+    source: PaperSource, onSource: (PaperSource) -> Unit,
+    token: String, onToken: (String) -> Unit, saved: Boolean, enabled: Boolean, folderLabel: String,
+) {
+    RetainField(source.repository, { onSource(source.copy(repository = it)) },
+        label = "仓库（owner/repo）", enabled = enabled, modifier = Modifier.fillMaxWidth())
+    RetainField(source.branch, { onSource(source.copy(branch = it)) },
+        label = "分支（留空用默认分支）", enabled = enabled, modifier = Modifier.fillMaxWidth())
+    RetainField(source.folder, { onSource(source.copy(folder = it)) },
+        label = folderLabel, enabled = enabled, modifier = Modifier.fillMaxWidth())
+    RetainField(token, onToken,
+        label = if (saved) "访问令牌（同一仓库留空复用）" else "GitHub 访问令牌",
+        enabled = enabled, modifier = Modifier.fillMaxWidth(),
+        password = true)
 }

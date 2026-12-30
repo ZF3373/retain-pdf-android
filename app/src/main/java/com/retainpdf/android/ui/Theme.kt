@@ -154,25 +154,48 @@ private fun RetainColors.toScheme() = if (dark) {
 }
 
 private val RetainShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
+    // 文本框、菜单等小控件统一 14dp 圆角,不再出现直角矩形。
+    extraSmall = RoundedCornerShape(14.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
     large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
 
 private val BaseTypography = Typography()
 private val RetainTypography = BaseTypography.copy(
-    headlineSmall = BaseTypography.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
-    titleLarge = BaseTypography.titleLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
-    titleMedium = BaseTypography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-    titleSmall = BaseTypography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 17.sp),
-    bodyMedium = BaseTypography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 20.sp),
-    bodySmall = BaseTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-    labelLarge = BaseTypography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
-    labelMedium = BaseTypography.labelMedium.copy(fontWeight = FontWeight.Medium, fontSize = 11.5.sp),
-    labelSmall = BaseTypography.labelSmall.copy(fontWeight = FontWeight.Medium, fontSize = 10.sp, lineHeight = 13.sp),
+    // 平板上最小的辅助文字不低于 11sp,正文 14sp,行高按 1.5 倍留足呼吸感。
+    headlineSmall = BaseTypography.headlineSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.3).sp),
+    titleLarge = BaseTypography.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = (-0.2).sp),
+    titleMedium = BaseTypography.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
+    titleSmall = BaseTypography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 21.sp),
+    bodySmall = BaseTypography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
+    labelLarge = BaseTypography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp, lineHeight = 20.sp),
+    labelMedium = BaseTypography.labelMedium.copy(fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
+    labelSmall = BaseTypography.labelSmall.copy(fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
 )
+
+/**
+ * 尺寸令牌(人体舒适操作):
+ * - touch:可点区域不小于 48dp,手指落点四周至少留 8dp 间隙;
+ * - control:图标钮、分段控件的标准高度;
+ * - page:页面左右留白,窄屏时由调用方收窄。
+ */
+object RetainSize {
+    val touch = 48.dp
+    val control = 44.dp
+    val icon = 20.dp
+    val iconSmall = 16.dp
+    val page = 24.dp
+}
+
+/**
+ * 在原有透明度上再乘一个比例。
+ * 皮肤的 selection / *Weak 颜色自带透明度,直接 copy(alpha) 会把它覆盖成实色(例如浅灰变成深灰)。
+ */
+fun Color.fade(fraction: Float): Color = copy(alpha = alpha * fraction)
 
 /** 当前皮肤 id 的响应式持有(设置页改,全 App 即时换肤;存 sync_state 跟数据目录走)。 */
 object SkinState {

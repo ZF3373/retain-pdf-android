@@ -1,7 +1,7 @@
 package com.retainpdf.android.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,17 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,25 +29,23 @@ import com.retainpdf.android.data.GlossaryEntry
 import com.retainpdf.android.data.GlossaryRow
 
 @Composable
-fun GlossariesScreen(vm: AppViewModel) {
+fun GlossariesScreen(vm: AppViewModel, bottomBar: @Composable BoxScope.() -> Unit = {}) {
     val glossaries by vm.glossaries.collectAsState()
     var editTarget by remember { mutableStateOf<GlossaryRow?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     val skin = LocalRetainColors.current
-    Scaffold(
-        containerColor = skin.bg,
-        floatingActionButton = {
-            FloatingActionButton(onClick = { showCreate = true }, containerColor = skin.accent, contentColor = MaterialTheme.colorScheme.onPrimary, shape = androidx.compose.foundation.shape.CircleShape) { Icon(RetainIcons.Plus, "新建术语表") }
-        },
-    ) { padding ->
+    RetainListWithFab(bottomBar, "新建术语表", { showCreate = true }) { bottomInset ->
         if (glossaries.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(RetainIcons.Glossary, "还没有术语表", "术语表在电脑版翻译时生效,这里编辑后同步回去")
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = bottomInset),
+            ) {
                 items(glossaries, key = { it.glossaryId }) { glossary ->
-                    Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp).paperCard(skin)) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(glossary.name, style = MaterialTheme.typography.titleMedium)
@@ -68,8 +57,8 @@ fun GlossariesScreen(vm: AppViewModel) {
                                     color = skin.muted,
                                 )
                             }
-                            IconButton(enabled = glossary.editable, onClick = { editTarget = glossary }) { Icon(RetainIcons.Edit, "编辑", Modifier.size(18.dp), tint = skin.muted) }
-                            IconButton(onClick = { vm.deleteGlossary(glossary.glossaryId) }) { Icon(RetainIcons.Trash, "删除", Modifier.size(18.dp), tint = skin.muted) }
+                            RetainIconButton(RetainIcons.Edit, "编辑", { editTarget = glossary }, enabled = glossary.editable)
+                            RetainIconButton(RetainIcons.Trash, "删除", { vm.deleteGlossary(glossary.glossaryId) }, tone = RetainTone.DANGER)
                         }
                     }
                 }
@@ -109,41 +98,38 @@ private fun GlossaryEditor(
         confirmEnabled = name.isNotBlank(),
     ) {
         Column {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                RetainField(value = name, onValueChange = { name = it }, label = "名称", modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(value = sourceLang, onValueChange = { sourceLang = it }, label = { Text("源语言") }, singleLine = true, modifier = Modifier.weight(1f))
+                    RetainField(value = sourceLang, onValueChange = { sourceLang = it }, label = "源语言", modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
-                    OutlinedTextField(value = targetLang, onValueChange = { targetLang = it }, label = { Text("目标语言") }, singleLine = true, modifier = Modifier.weight(1f))
+                    RetainField(value = targetLang, onValueChange = { targetLang = it }, label = "目标语言", modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("启用", style = MaterialTheme.typography.labelSmall)
-                        Switch(checked = enabled, onCheckedChange = { enabled = it })
+                        RetainSwitch(checked = enabled, onCheckedChange = { enabled = it })
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 entries.forEachIndexed { index, entry ->
                     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                        RetainField(
                             value = entry.source,
                             onValueChange = { value -> entries = entries.toMutableList().also { it[index] = entry.copy(source = value) } },
-                            label = { Text("原文") }, singleLine = true, modifier = Modifier.weight(1f),
+                            label = "原文", modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(6.dp))
-                        OutlinedTextField(
+                        RetainField(
                             value = entry.target,
                             onValueChange = { value -> entries = entries.toMutableList().also { it[index] = entry.copy(target = value) } },
-                            label = { Text("译文") }, singleLine = true, modifier = Modifier.weight(1f),
+                            label = "译文", modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { entries = entries.filterIndexed { i, _ -> i != index } }) {
-                            Icon(RetainIcons.Trash, "删除条目")
-                        }
+                        RetainIconButton(RetainIcons.Trash, "删除条目", {
+                            entries = entries.filterIndexed { i, _ -> i != index }
+                        }, tone = RetainTone.DANGER)
                     }
                 }
-                TextButton(onClick = { entries = entries + GlossaryEntry("", "", "") }) {
-                    Icon(RetainIcons.Plus, null)
-                    Text("加一条")
-                }
+                RetainChip("加一条", selected = false, icon = RetainIcons.Plus, onClick = { entries = entries + GlossaryEntry("", "", "") })
         }
     }
 }

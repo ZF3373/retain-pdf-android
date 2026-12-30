@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,7 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,25 +21,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,21 +50,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.retainpdf.android.data.ConversationRow
 import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.IMAGE_QUESTION_PREFIX
+import com.retainpdf.android.data.TEXT_QUESTION_PREFIX
 import com.retainpdf.android.data.MessageRow
 
 /**
  * AI 问答:与电脑版同一套对话表(ask_conversations / ask_conversation_messages),
  * 电脑上聊的同步过来接着聊;平板上用设置里填的 API Key 直连模型接口。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConversationsScreen(vm: AppViewModel) {
+fun ConversationsScreen(vm: AppViewModel, bottomBar: @Composable BoxScope.() -> Unit = {}) {
     val conversations by vm.conversations.collectAsState()
     val settings by vm.aiSettings.collectAsState()
     var openId by remember { mutableStateOf<String?>(null) }
@@ -77,10 +72,14 @@ fun ConversationsScreen(vm: AppViewModel) {
 
     if (current == null) {
         val skin = LocalRetainColors.current
-        Box(Modifier.fillMaxSize().background(skin.bg)) {
+        val startChat = {
+            if (settings.ready) showNewDialog = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型")
+        }
+        RetainListWithFab(bottomBar, "新对话", startChat, showFab = conversations.isNotEmpty()) { bottomInset ->
             if (conversations.isEmpty()) {
                 Column(
-                    Modifier.align(Alignment.Center).padding(32.dp),
+                    Modifier.align(Alignment.Center).padding(bottom = bottomInset)
+                        .verticalScroll(rememberScrollState()).padding(32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Surface(
@@ -102,18 +101,12 @@ fun ConversationsScreen(vm: AppViewModel) {
                         color = skin.muted,
                     )
                     Spacer(Modifier.height(20.dp))
-                    Button(onClick = {
-                        if (settings.ready) showNewDialog = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型")
-                    }) {
-                        Icon(RetainIcons.Plus, null, Modifier.size(17.dp))
-                        Spacer(Modifier.width(7.dp))
-                        Text("新建对话")
-                    }
+                    RetainButton("新建对话", icon = RetainIcons.Plus, onClick = startChat)
                 }
             } else {
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 104.dp),
+                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 18.dp, bottom = bottomInset),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item(key = "conversation-header") {
@@ -127,17 +120,6 @@ fun ConversationsScreen(vm: AppViewModel) {
                         )
                     }
                 }
-            }
-            Button(
-                onClick = {
-                    if (settings.ready) showNewDialog = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型")
-                },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(24.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Icon(RetainIcons.Plus, null)
-                Spacer(Modifier.width(6.dp))
-                Text("新对话")
             }
         }
     } else {
@@ -188,12 +170,11 @@ private fun NewConversationDialog(vm: AppViewModel, onDismiss: () -> Unit, onOpe
             style = MaterialTheme.typography.bodySmall,
         )
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
+        RetainSearchField(
             value = query,
             onValueChange = { query = it },
+            placeholder = "搜索书名",
             modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            placeholder = { Text("搜索书名") },
         )
         Spacer(Modifier.height(8.dp))
         Card(
@@ -221,6 +202,7 @@ private fun NewConversationDialog(vm: AppViewModel, onDismiss: () -> Unit, onOpe
 internal fun ChatPane(
     vm: AppViewModel, conversation: ConversationRow, ready: Boolean, onBack: () -> Unit,
     onAskPages: (() -> Unit)? = null, onJump: ((Int, BookPane) -> Unit)? = null,
+    reader: ReaderPaper? = null,
 ) {
     BackHandler(onBack = onBack)
     val id = conversation.conversationId
@@ -244,7 +226,9 @@ internal fun ChatPane(
     fun send(question: String) {
         val value = question.trim()
         if (value.isEmpty() || busy) return
-        if (vm.askAi(id, bookTitle, value)) {
+        // 重试选区文字仍只发用户校对过的摘录。
+        if (vm.askAi(id, conversation.documentId, value,
+                includePaper = !value.startsWith(TEXT_QUESTION_PREFIX), reader = reader)) {
             input = ""
             keyboard?.hide()
         } else {
@@ -257,9 +241,8 @@ internal fun ChatPane(
         if (count > 0) listState.animateScrollToItem(count - 1)
     }
 
-    // Keep the composer docked to the chat viewport bottom. The window resizes for
-    // the IME, while the composer itself does not add a second IME inset.
-    Column(Modifier.fillMaxSize()) {
+    // 键盘占用的空间从消息列表扣除，输入栏贴在可用区域底部。
+    Column(Modifier.fillMaxSize().imePadding()) {
         ChatHeader(conversation, bookTitle, onBack, onAskPages)
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().background(skin.bg),
@@ -303,9 +286,7 @@ internal fun ChatPane(
                 if (range != null && onJump != null && message.status == "complete") {
                     val cited = remember(range, message.content) { range.citedIn(message.content) }
                     if (cited.isNotEmpty()) Row(Modifier.padding(start = 36.dp).horizontalScroll(rememberScrollState())) {
-                        for (page in cited) TextButton(onClick = { onJump(page - 1, range.pane) }) {
-                            Text("查看${range.pageLabel(page)}")
-                        }
+                        for (page in cited) RetainChip("查看${range.pageLabel(page)}", selected = false, onClick = { onJump(page - 1, range.pane) })
                     }
                 }
             }
@@ -320,10 +301,22 @@ internal fun ChatPane(
             onInput = { input = it },
             ready = ready,
             busy = busy,
+            paperHint = if (conversation.documentId == null) null else paperHint(reader),
             onSend = { send(input) },
             onStop = vm::stopAi,
         )
     }
+}
+
+private fun paperHint(reader: ReaderPaper?): String {
+    val source = when {
+        reader == null -> "原译文"
+        reader.translated == null -> "原文"
+        reader.source == null -> "译文"
+        else -> "原译文"
+    }
+    val pages = if (reader == null || reader.page == 1) "首页" else "首页和第 ${reader.page} 页"
+    return "随问题发送可用的${source}${pages}摘录及摘要"
 }
 
 @Composable
@@ -389,7 +382,7 @@ internal fun ConversationCard(conversation: ConversationRow, onClick: () -> Unit
                     Text(formatCardDate(conversation.updatedAt), style = MaterialTheme.typography.bodySmall, color = skin.muted)
                 }
             }
-            IconButton(onClick = onDelete) { Icon(RetainIcons.Trash, "删除对话", tint = skin.muted) }
+            RetainIconButton(RetainIcons.Trash, "删除对话", onClick = onDelete, tone = RetainTone.DANGER)
         }
     }
 }
@@ -403,7 +396,7 @@ private fun ChatHeader(conversation: ConversationRow, bookTitle: String?, onBack
         shadowElevation = 1.dp,
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 18.dp, top = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(RetainIcons.Back, "返回", tint = skin.ink) }
+            RetainIconButton(RetainIcons.Back, "返回", onClick = onBack)
             Surface(Modifier.size(38.dp), shape = RoundedCornerShape(13.dp), color = skin.accentWeak) {
                 Box(contentAlignment = Alignment.Center) { Icon(RetainIcons.Sparkles, null, Modifier.size(19.dp), tint = skin.accent) }
             }
@@ -418,7 +411,7 @@ private fun ChatHeader(conversation: ConversationRow, bookTitle: String?, onBack
                     color = skin.muted,
                 )
             }
-            if (onAskPages != null) TextButton(onClick = onAskPages) { Text("指定页提问") }
+            if (onAskPages != null) RetainChip("指定页提问", selected = false, onClick = onAskPages)
         }
     }
 }
@@ -429,41 +422,33 @@ private fun ChatComposer(
     onInput: (String) -> Unit,
     ready: Boolean,
     busy: Boolean,
+    paperHint: String?,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
     val skin = LocalRetainColors.current
     Surface(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         shape = RoundedCornerShape(20.dp),
         color = skin.paper,
         shadowElevation = 3.dp,
         tonalElevation = 2.dp,
     ) {
         Column(Modifier.padding(start = 10.dp, top = 8.dp, end = 8.dp, bottom = 6.dp)) {
-            OutlinedTextField(
+            RetainField(
                 value = input,
                 onValueChange = onInput,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(if (ready) "问点什么…" else "先在设置 → AI 接口完成配置") },
+                placeholder = if (ready) "问点什么…" else "先在设置 → AI 接口完成配置",
                 enabled = ready && !busy,
                 minLines = 1,
                 maxLines = 4,
-                shape = RoundedCornerShape(15.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = skin.bg,
-                    unfocusedContainerColor = skin.bg,
-                    disabledContainerColor = skin.bg,
-                    focusedBorderColor = skin.accent.copy(alpha = 0.65f),
-                    unfocusedBorderColor = skin.line,
-                    disabledBorderColor = skin.line.copy(alpha = 0.6f),
-                ),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSend() }),
+                imeAction = ImeAction.Send,
+                onImeAction = onSend,
             )
             Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (busy) "AI 正在生成回答" else if (ready) "Enter 发送" else "",
+                    if (busy) "AI 正在生成回答" else if (ready) paperHint ?: "Enter 发送" else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (busy) skin.accent else skin.muted,
                     modifier = Modifier.weight(1f),
@@ -471,15 +456,16 @@ private fun ChatComposer(
                 if (busy) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = skin.accent)
                     Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = onStop, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)) { Text("停止") }
+                    RetainChip("停止", selected = false, onClick = onStop)
                 } else {
-                    Button(
+                    RetainIconButton(
+                        RetainIcons.Send,
+                        "发送",
                         onClick = onSend,
+                        size = 44.dp,
+                        tone = RetainTone.SOLID,
                         enabled = ready && input.isNotBlank(),
-                        modifier = Modifier.size(42.dp),
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(0.dp),
-                    ) { Icon(RetainIcons.Send, "发送", Modifier.size(18.dp)) }
+                    )
                 }
             }
         }
@@ -547,13 +533,9 @@ private fun ChatBubble(message: MessageRow, onCopy: (() -> Unit)? = null, onRetr
                         }
                     }
                     if (message.status == "failed" && onRetry != null) {
-                        TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)) { Text("重试") }
+                        RetainChip("重试", selected = false, icon = RetainIcons.Sync, onClick = onRetry)
                     } else if (message.role == "assistant" && message.content.isNotBlank() && onCopy != null) {
-                        TextButton(onClick = onCopy, contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)) {
-                            Icon(RetainIcons.Copy, "复制", Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("复制")
-                        }
+                        RetainChip("复制", selected = false, icon = RetainIcons.Copy, onClick = onCopy)
                     }
                 }
             }

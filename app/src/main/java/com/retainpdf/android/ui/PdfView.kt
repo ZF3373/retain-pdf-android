@@ -328,7 +328,7 @@ internal fun PdfPages(
     var focused by remember(source, translated, state) { mutableStateOf<PageViewport?>(null) }
     var container by remember { mutableStateOf<LayoutCoordinates?>(null) }
     BoxWithConstraints(modifier.onGloballyPositioned { container = it }
-        .background(if (ink.enabled) InkCanvasColor else skin.bg)) {
+        .background(skin.bg)) {
         val viewportHeight = maxHeight
         val gap = 8.dp
         val columns = if (source != null && translated != null) 2 else 1

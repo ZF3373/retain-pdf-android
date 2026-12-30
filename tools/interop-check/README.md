@@ -29,7 +29,7 @@
    gradle :app:testDebugUnitTest --rerun
    ```
 
-也可给 Gradle 传 `-Dretainpdf.interopExe=<路径>`。没有找到工具时，JUnit 会跳过 14 项测试。请在 `app/build/test-results/testDebugUnitTest/` 中检查上述三个测试类的 XML，确认 `skipped`、`failures` 和 `errors` 均为 0。
+也可给 Gradle 传 `-Dretainpdf.interopExe=<路径>`。没有找到工具时，JUnit 会跳过 15 项测试。请在 `app/build/test-results/testDebugUnitTest/` 中检查上述三个测试类的 XML，确认 `skipped`、`failures` 和 `errors` 均为 0。
 
 ## 命令
 

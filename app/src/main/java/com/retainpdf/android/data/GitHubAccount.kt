@@ -16,9 +16,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** 独立于书库和系统备份。界面只回显仓库信息，令牌只在发起同步时解密。 */
-internal class GitHubAccount(context: Context) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "github-papers.json"))
-    private val alias = "retainpdf.github.papers"
+internal class GitHubAccount(context: Context, forSync: Boolean = false) {
+    // 旧版导入令牌只能用于手动读取。网盘使用不同的文件与密钥，互不覆盖。
+    private val purpose = if (forSync) "sync" else "papers"
+    private val file = AtomicFile(File(context.noBackupFilesDir, "github-$purpose.json"))
+    private val alias = "retainpdf.github.$purpose"
 
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 

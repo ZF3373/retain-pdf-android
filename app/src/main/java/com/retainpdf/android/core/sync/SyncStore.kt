@@ -6,6 +6,40 @@ import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.Locale
+
+private fun SyncBackend.listDeviceIds() =
+    list("devices").filter { EntitySpec.isDeviceId(it) }.distinct().sorted()
+
+internal class SyncFormatException(message: String) : IllegalStateException(message)
+
+/** 只读检查，供连接测试与正式同步共用。缺少格式文件时由正式同步负责初始化。 */
+internal fun SyncBackend.readSyncFormat(): Pair<String, Long>? {
+    val bytes = when (val fetched = read("format.json")) {
+        is Fetched.Bytes -> fetched.bytes
+        Fetched.Missing -> return null
+        Fetched.Pending -> throw SyncFormatException("同步文件夹还在从网盘下载,稍后再试")
+    }
+    val value = try {
+        JSONObject(bytes.decodeToString())
+    } catch (_: org.json.JSONException) {
+        throw SyncFormatException("${describe()} 里的 format.json 无法识别")
+    }
+    if (value.optString("format") != SyncStore.SYNC_FORMAT) {
+        throw SyncFormatException("${describe()} 不是 RetainPDF 的同步文件夹")
+    }
+    val version = value.optLong("version", 0)
+    // 早期安卓版曾写入格式 8。只有没有设备数据的目录才能在正式同步时降回 7。
+    if (version > SyncStore.SYNC_FORMAT_VERSION && !(version == 8L && listDeviceIds().isEmpty())) {
+        throw SyncFormatException("同步文件夹的格式($version)比这个版本新,请先更新 RetainPDF")
+    }
+    if (version < SyncStore.OLDEST_READABLE_VERSION) {
+        throw SyncFormatException("同步文件夹是旧的测试格式($version),请换一个空文件夹")
+    }
+    val folderId = (value.opt("folder_id") as? String)?.takeIf { it.isNotBlank() }
+        ?: throw SyncFormatException("${describe()} 的 format.json 缺少 folder_id")
+    return folderId to version
+}
 
 /**
  * 同步文件夹的通用读写:格式说明、设备说明、改动记录段、文件包。
@@ -34,48 +68,11 @@ class SyncStore(private val backend: SyncBackend, private val workDir: File) {
 
     /** 第一次用时写下格式说明;已有的检查格式与版本。返回(folder_id, 版本)。 */
     fun ensureVersion(): Pair<String, Long> {
-        when (val fetched = backend.read("format.json")) {
-            is Fetched.Bytes -> {
-                val value = try {
-                    JSONObject(String(fetched.bytes, Charsets.UTF_8))
-                } catch (e: Exception) {
-                    throw IllegalStateException("${backend.describe()} 里的 format.json 无法识别")
-                }
-                if (value.optString("format") != SYNC_FORMAT) {
-                    throw IllegalStateException("${backend.describe()} 不是 RetainPDF 的同步文件夹")
-                }
-                val version = value.optLong("version", 0)
-                if (version > SYNC_FORMAT_VERSION) {
-                    // 早期安卓版本抢跑过未发布的格式 8。文件夹里还没有任何设备数据时
-                    // 安全降回 7,让已发布的电脑版能继续用;有数据则不能降,提示换文件夹。
-                    if (version == 8L && deviceIds().isEmpty()) {
-                        val folderId = value.optString("folder_id", "").ifEmpty {
-                            throw IllegalStateException("${backend.describe()} 的 format.json 缺少 folder_id")
-                        }
-                        upgradeFormat(folderId)
-                        return folderId to SYNC_FORMAT_VERSION
-                    }
-                    throw IllegalStateException("同步文件夹的格式($version)比这个版本新,请先更新 RetainPDF")
-                }
-                if (version < OLDEST_READABLE_VERSION) {
-                    throw IllegalStateException("同步文件夹是旧的测试格式($version),请换一个空文件夹")
-                }
-                val folderId = value.optString("folder_id", "").ifEmpty {
-                    throw IllegalStateException("${backend.describe()} 的 format.json 缺少 folder_id")
-                }
-                return folderId to version
-            }
-            is Fetched.Pending -> throw IllegalStateException("同步文件夹还在从网盘下载,稍后再试")
-            is Fetched.Missing -> {
-                val folderId = FolderBackend.randomHex16()
-                backend.writeAtomic(
-                    "format.json",
-                    JSONObject().put("format", SYNC_FORMAT).put("version", SYNC_FORMAT_VERSION).put("folder_id", folderId)
-                        .toString(2).toByteArray(Charsets.UTF_8),
-                )
-                return folderId to SYNC_FORMAT_VERSION
-            }
-        }
+        val existing = backend.readSyncFormat()
+        if (existing != null && existing.second <= SYNC_FORMAT_VERSION) return existing
+        val folderId = existing?.first ?: FolderBackend.randomHex16()
+        upgradeFormat(folderId)
+        return folderId to SYNC_FORMAT_VERSION
     }
 
     fun upgradeFormat(folderId: String) {
@@ -133,8 +130,7 @@ class SyncStore(private val backend: SyncBackend, private val workDir: File) {
         device to name
     }
 
-    fun deviceIds(): List<String> =
-        backend.list("devices").filter { EntitySpec.isDeviceId(it) }.distinct().sorted()
+    fun deviceIds(): List<String> = backend.listDeviceIds()
 
     fun writeDevice(device: String, name: String) {
         backend.writeAtomic(
@@ -333,10 +329,10 @@ class SyncStore(private val backend: SyncBackend, private val workDir: File) {
         const val OLDEST_READABLE_VERSION = 2L
 
         fun segmentPath(device: String, segment: Long): String =
-            "devices/$device/changes/%08d.jsonl".format(segment)
+            "devices/$device/changes/%08d.jsonl".format(Locale.ROOT, segment)
 
         fun packPath(device: String, segment: Long): String =
-            "devices/$device/packs/%08d.pack".format(segment)
+            "devices/$device/packs/%08d.pack".format(Locale.ROOT, segment)
 
         fun packIndexJson(entries: List<Triple<String, Long, Long>>): JSONArray =
             JSONArray().apply {

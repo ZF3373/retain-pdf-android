@@ -1,5 +1,8 @@
 package com.retainpdf.android.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,12 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,10 +82,10 @@ internal fun ModelPickerDialog(request: ModelPickerRequest, onDismiss: () -> Uni
                 else -> "OpenAI Responses"
             }
             Text("当前协议为 $protocol，请确认与接口地址匹配。", color = skin.muted)
-            TextButton(onClick = {
+            RetainChip("手动填写模型名", selected = false, onClick = {
                 onDismiss()
                 request.onManual()
-            }) { Text("手动填写模型名") }
+            })
         }
     }
 }
@@ -133,11 +134,10 @@ private fun ModelChoices(
             item {
                 Text(result.summary, fontSize = 12.sp, color = skin.ok)
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                RetainSearchField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("搜索模型") },
-                    singleLine = true,
+                    placeholder = "搜索模型",
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(
@@ -145,7 +145,7 @@ private fun ModelChoices(
                         .toggleable(showAll, role = Role.Checkbox, onValueChange = { showAll = it }),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = showAll, onCheckedChange = null)
+                    RetainSwitch(checked = showAll, onCheckedChange = { showAll = it })
                     Spacer(Modifier.width(10.dp))
                     Text("显示全部（含向量、语音、图像等非对话模型）", fontSize = 12.sp, color = skin.muted)
                 }
@@ -165,7 +165,22 @@ private fun ModelChoices(
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(selected = picked == model.id, onClick = null)
+                    Box(
+                        Modifier.size(20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier.size(18.dp).clip(CircleShape)
+                                .border(
+                                    1.8.dp,
+                                    if (picked == model.id) skin.accent else skin.line,
+                                    CircleShape,
+                                ),
+                        )
+                        if (picked == model.id) {
+                            Box(Modifier.size(9.dp).background(skin.accent, CircleShape))
+                        }
+                    }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(model.id, fontSize = 13.sp, color = skin.ink)

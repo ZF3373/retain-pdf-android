@@ -14,7 +14,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -40,7 +39,7 @@ private val InkRed = Color(inkColors.getValue("红色"))
 @Composable
 internal fun InkIcon(
     icon: ImageVector, label: String, selected: Boolean = false, enabled: Boolean = true,
-    side: Dp = 42.dp, iconSize: Dp = 22.dp, tint: Color = InkText, onClick: () -> Unit,
+    side: Dp = RetainSize.control, iconSize: Dp = 22.dp, tint: Color = InkText, onClick: () -> Unit,
 ) {
     Box(Modifier.size(side).clip(RoundedCornerShape(12.dp)).semantics { contentDescription = label }
         .background(if (selected) InkRed.copy(alpha = 0.09f) else Color.Transparent)
@@ -62,38 +61,34 @@ private fun ReaderInk.selectAction(action: InkAction) {
 @Composable
 internal fun InkHeader(
     ink: ReaderInk, sheet: ReaderInk.InkSheet?, media: InkMedia, page: Int, count: Int,
-    jump: () -> Unit, finish: () -> Unit, onBack: () -> Unit, modes: @Composable () -> Unit,
+    jump: () -> Unit, finish: () -> Unit, onBack: () -> Unit, modifier: Modifier,
+    modes: (@Composable () -> Unit)?,
 ) {
-    val tools = ink.tools
-    BoxWithConstraints(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 4.dp)) {
-        val side = (maxWidth / 8).coerceIn(34.dp, 44.dp)
-        val wide = maxWidth >= 790.dp
-        val showPage = maxWidth >= 470.dp
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                InkIcon(RetainIcons.Back, "返回书架", side = side, onClick = onBack)
-                InkIcon(InkIcons.Undo, "撤销", enabled = sheet?.history?.canUndo == true, side = side) { sheet?.undo() }
-                InkIcon(InkIcons.Redo, "重做", enabled = sheet?.history?.canRedo == true, side = side) { sheet?.redo() }
-                InkIcon(InkIcons.Camera, "拍照插图", side = side, onClick = media.camera)
-                InkIcon(InkIcons.Frame, "框选", tools.action == InkAction.SELECT, side = side) {
-                    ink.selectAction(InkAction.SELECT)
-                }
-                InkIcon(InkIcons.Mic, if (media.audio.recording) "停止录音" else "录音", media.audio.recording, side = side) {
-                    if (media.audio.recording) media.audio.finish() else media.record(sheet?.page)
-                }
-                if (media.audio.recording) RecordingTime(media.audio)
+    val skin = LocalRetainColors.current
+    val side = RetainSize.control
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            InkIcon(RetainIcons.Back, "返回书架", side = side, tint = skin.ink, onClick = onBack)
+            InkIcon(InkIcons.Undo, "撤销", enabled = sheet?.history?.canUndo == true, side = side, tint = skin.ink) { sheet?.undo() }
+            InkIcon(InkIcons.Redo, "重做", enabled = sheet?.history?.canRedo == true, side = side, tint = skin.ink) { sheet?.redo() }
+            InkIcon(InkIcons.Camera, "拍照插图", side = side, tint = skin.ink, onClick = media.camera)
+            InkIcon(InkIcons.Mic, if (media.audio.recording) "停止录音" else "录音", media.audio.recording, side = side, tint = skin.ink) {
+                if (media.audio.recording) media.audio.finish() else media.record(sheet?.page)
             }
-            if (showPage) {
-                Text("${page + 1} / $count", Modifier.clip(CircleShape).clickable(onClick = jump)
-                    .padding(horizontal = 12.dp, vertical = 9.dp), color = InkMuted, fontSize = 13.sp)
+            if (media.audio.recording) RecordingTime(media.audio)
+            Box(
+                Modifier.clip(CircleShape).clickable(onClick = jump).height(side).padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("${page + 1} / $count", color = skin.muted, fontSize = 13.sp, maxLines = 1)
             }
-            if (wide) {
-                modes()
-                Spacer(Modifier.width(12.dp))
-            }
-            InkIcon(RetainIcons.Edit, "完成书写", selected = true, side = side, onClick = finish)
-            InkIcon(RetainIcons.BookOpen, "阅读模式", side = side, onClick = finish)
         }
+        if (modes != null) {
+            modes()
+            Spacer(Modifier.width(12.dp))
+        }
+        InkIcon(RetainIcons.Edit, "完成书写", selected = true, side = side, onClick = finish)
+        InkIcon(RetainIcons.BookOpen, "阅读模式", side = side, tint = skin.ink, onClick = finish)
     }
 }
 
@@ -102,12 +97,10 @@ internal fun InkToolbar(
     ink: ReaderInk, sheet: ReaderInk.InkSheet?, media: InkMedia, toast: (String) -> Unit,
     onSearch: () -> Unit, onBookmark: () -> Unit, onChat: () -> Unit, onJump: () -> Unit,
     onSelection: (PdfSelection) -> Unit,
-    modes: @Composable () -> Unit,
 ) {
     val tools = ink.tools
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 8.dp)) {
-        val side = ((maxHeight - 27.dp) / 14).coerceIn(36.dp, 44.dp)
-        val needsModes = maxWidth < 790.dp
+    Box(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 8.dp)) {
+        val side = RetainSize.control
         Surface(Modifier.align(Alignment.CenterEnd).width(52.dp), shape = RoundedCornerShape(25.dp),
             color = Color.White, shadowElevation = 5.dp) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
@@ -144,10 +137,10 @@ internal fun InkToolbar(
                         else -> "已选 $n 项"
                     }, color = InkText, fontSize = 13.sp)
                     if (selected != null && !selected.rect.isEmpty) {
-                        TextButton(onClick = {
+                        RetainChip("询问 AI", selected = false, onClick = {
                             val page = selected.page.page
                             onSelection(PdfSelection(page.pane, page.index, selected.rect))
-                        }) { Text("询问 AI", color = InkBlue) }
+                        })
                     }
                     if (selected != null && n > 0) {
                         InkIcon(RetainIcons.Trash, "删除所选", tint = InkRed) {
@@ -158,7 +151,7 @@ internal fun InkToolbar(
                 }
             }
         }
-        val panel = tools.panel ?: return@BoxWithConstraints
+        val panel = tools.panel ?: return@Box
         val title = when (panel) {
             InkPanel.BRUSH -> tools.brush.nib.label
             InkPanel.BOX -> "笔盒"
@@ -176,7 +169,7 @@ internal fun InkToolbar(
                             Spacer(Modifier.width(9.dp))
                         }
                         Text(title, Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = InkText)
-                        InkIcon(RetainIcons.Close, "收起面板", side = 34.dp, iconSize = 18.dp, tint = InkMuted) { tools.panel = null }
+                        InkIcon(RetainIcons.Close, "收起面板", side = RetainSize.control, iconSize = 18.dp, tint = InkMuted) { tools.panel = null }
                     }
                     Spacer(Modifier.height(10.dp))
                     when (panel) {
@@ -185,9 +178,6 @@ internal fun InkToolbar(
                         InkPanel.COLOR -> CustomColor(ink)
                         InkPanel.AUDIO -> AudioPanel(media.audio, sheet?.page)
                         InkPanel.MORE -> {
-                            if (needsModes) {
-                                Box(Modifier.horizontalScroll(rememberScrollState())) { modes() }
-                            }
                             MenuRow(if (tools.stylusOnly) RetainIcons.Check else InkIcons.Pen, "仅触控笔") {
                                 tools.stylusOnly = !tools.stylusOnly
                                 tools.panel = null

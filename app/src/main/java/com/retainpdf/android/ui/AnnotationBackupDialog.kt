@@ -6,8 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -156,7 +154,7 @@ internal fun AnnotationBackupDialog(vm: AppViewModel, book: BackupScope, onClose
             } else {
                 Text("备份含手写笔迹、插图和录音，不含 PDF、收藏笔记、对话或账号设置。文件未加密，请妥善保存。")
                 Text("换设备时请先同步或导入相同的书籍。选择备份后可先核对数量和冲突。", color = skin.muted)
-                Button(modifier = Modifier.fillMaxWidth(), enabled = busy == null, onClick = {
+                RetainButton("导出批注备份", modifier = Modifier.fillMaxWidth(), enabled = busy == null, onClick = {
                     run("正在整理批注…") {
                         val file = File.createTempFile("ink-export-", ".tmp", context.cacheDir)
                         staged = file
@@ -168,10 +166,10 @@ internal fun AnnotationBackupDialog(vm: AppViewModel, book: BackupScope, onClose
                         }
                         create.launch("RetainPDF-${if (book.documentId == null) "library" else "book"}-${System.currentTimeMillis()}.rpdfink")
                     }
-                }) { Text("导出批注备份") }
-                OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = busy == null, onClick = {
+                })
+                RetainButton("从备份恢复", modifier = Modifier.fillMaxWidth(), enabled = busy == null, tone = RetainTone.TONAL, onClick = {
                     run("打开文件…") { open.launch(arrayOf("*/*")) }
-                }) { Text("从备份恢复") }
+                })
             }
             busy?.let { Text(it, color = skin.muted) }
             error?.let { Text(it, color = skin.danger) }

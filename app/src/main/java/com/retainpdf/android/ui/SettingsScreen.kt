@@ -3,6 +3,7 @@ package com.retainpdf.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -38,22 +39,25 @@ import androidx.compose.ui.unit.sp
  * 电脑版设置是弹窗多 tab;平板收成单页两节,顶部返回。
  */
 @Composable
-internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onBackup: () -> Unit, onGitHub: () -> Unit, onShowModels: (ModelPickerRequest) -> Unit) {
+internal fun SettingsScreen(
+    vm: AppViewModel, onBack: () -> Unit, onBackup: () -> Unit, onGitHub: () -> Unit,
+    syncOnly: Boolean, onShowModels: (ModelPickerRequest) -> Unit,
+) {
     val skin = LocalRetainColors.current
     val context = LocalContext.current
     val skinId by SkinState.current.collectAsState()
 
     // 在滚动视口外给底部浮动栏留位，滚动途中也不会压住同步说明。
     Column(
-        Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 84.dp)
-            .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
+        Modifier.fillMaxSize().padding(bottom = 84.dp)
+            .verticalScroll(key(syncOnly) { rememberScrollState() }).padding(horizontal = 24.dp),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(32.dp).clip(CircleShape)
+                Modifier.size(RetainSize.control).clip(CircleShape)
                     .border(1.dp, skin.line, CircleShape)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
@@ -61,10 +65,14 @@ internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onBackup: () -
                 Icon(RetainIcons.Back, "返回", Modifier.size(16.dp), tint = skin.ink)
             }
             Spacer(Modifier.width(12.dp))
-            SectionTitle("设置")
+            SectionTitle(if (syncOnly) "书库同步" else "设置")
         }
         HorizontalDivider(color = skin.line.copy(alpha = 0.5f))
         Spacer(Modifier.height(16.dp))
+        if (syncOnly) {
+            SyncScreen(vm.sync, vm::toast, vm::syncNow)
+            return@Column
+        }
 
         // ---- 外观:皮肤选择 ----
         Column(Modifier.fillMaxWidth().paperCard(skin).padding(16.dp)) {
@@ -72,7 +80,7 @@ internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onBackup: () -
             Spacer(Modifier.height(4.dp))
             Text("与电脑版相同的五套皮肤,切换立即生效。", fontSize = 11.5.sp, color = skin.muted)
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 RetainSkins.forEach { candidate ->
                     val selected = candidate.id == skinId
                     Column(
@@ -124,9 +132,9 @@ internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onBackup: () -
         Spacer(Modifier.height(16.dp))
 
         Column(Modifier.fillMaxWidth().paperCard(skin).clickable(onClick = onGitHub).padding(16.dp)) {
-            Text("GitHub 私人仓库", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.accent)
+            Text("从 GitHub 导入 PDF（只读）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.accent)
             Spacer(Modifier.height(4.dp))
-            Text("从指定分支和目录下载 PDF 到书架。按内容去重，保留本地论文和批注。", fontSize = 12.sp, color = skin.muted)
+            Text("从指定目录导入论文。要双向同步整个书库，请点底部「同步」并选择 GitHub 网盘。", fontSize = 12.sp, color = skin.muted)
         }
         Spacer(Modifier.height(16.dp))
 
@@ -135,7 +143,7 @@ internal fun SettingsScreen(vm: AppViewModel, onBack: () -> Unit, onBackup: () -
         Spacer(Modifier.height(16.dp))
 
         // ---- 同步 ----
-        SyncScreen(vm)
+        SyncScreen(vm.sync, vm::toast, vm::syncNow)
         Spacer(Modifier.height(12.dp))
     }
 }

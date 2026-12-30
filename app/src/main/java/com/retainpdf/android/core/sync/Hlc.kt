@@ -1,11 +1,14 @@
 package com.retainpdf.android.core.sync
 
+import java.util.Locale
+
 /**
  * 混合逻辑时钟:`<毫秒 13 位>-<计数 6 位>-<设备号>`,字符串比较即先后。
  * 与电脑版 sync/clock.rs 一致。
  */
 class Hlc(var ms: Long = 0, var counter: Long = 0) {
-    fun encode(): String = "%013d-%06d".format(ms, counter)
+    // 格式 7 以字符串比较时钟，各设备必须使用相同的 ASCII 数字。
+    fun encode(): String = "%013d-%06d".format(Locale.ROOT, ms, counter)
 
     fun tick(physicalMs: Long, device: String): String {
         if (physicalMs > ms) {

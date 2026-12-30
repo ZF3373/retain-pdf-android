@@ -5,6 +5,7 @@ import com.retainpdf.android.data.db.Schema
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 /** 一轮同步的结果,字段与电脑版 SyncReport 对应。 */
 data class SyncReport(
@@ -132,8 +133,8 @@ class SyncEngine(
     }
 
     /** 跑一轮同步。第一次跑时把本机现有的书库全部放进去。 */
-    fun runCycle(): SyncReport = try {
-        runCycleInternal()
+    fun runCycle(onSynced: (() -> Unit)? = null): SyncReport = try {
+        runCycleInternal().also { onSynced?.invoke() }
     } finally {
         // Keep backend caches and sync-work bounded even when setup or import fails
         // before the normal end-of-cycle path is reached.
@@ -955,7 +956,7 @@ class SyncEngine(
         }
         db.stateSet(STATE_MAINTAINED_AT, isoNow())
         val cutoff = (now - policy.keepDeletedMs).coerceAtLeast(0)
-        db.pruneDead("%013d".format(cutoff))
+        db.pruneDead("%013d".format(Locale.ROOT, cutoff))
         var state = initialState
         var upgraded = formatVersion >= SyncStore.SYNC_FORMAT_VERSION
         fun upgrade() {

@@ -14,8 +14,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,9 +64,8 @@ internal class ReaderTabs(val tools: InkTools, initial: ReaderRequest) {
 @Composable
 internal fun ReaderWorkspace(vm: AppViewModel, tabs: ReaderTabs, content: @Composable (ReaderRequest) -> Unit) {
     val current = tabs.request
-    val enabled = tabs.tools.enabled
-    LaunchedEffect(enabled) {
-        if (enabled && tabs.opened.isEmpty()) {
+    LaunchedEffect(tabs) {
+        if (tabs.opened.isEmpty()) {
             val books = withContext(Dispatchers.IO) { vm.library.books() }
             tabs.library = books
             tabs.opened = initialTabs(books, current.documentId)
@@ -76,7 +73,7 @@ internal fun ReaderWorkspace(vm: AppViewModel, tabs: ReaderTabs, content: @Compo
     }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            if (tabs.opened.isNotEmpty()) TabStrip(tabs)
+            TabStrip(tabs)
             Box(Modifier.weight(1f)) {
                 key(current.documentId) { content(current) }
             }
@@ -89,35 +86,41 @@ internal fun ReaderWorkspace(vm: AppViewModel, tabs: ReaderTabs, content: @Compo
 private fun TabStrip(tabs: ReaderTabs) {
     val state = rememberLazyListState()
     val active = tabs.request.documentId
-    BoxWithConstraints(Modifier.fillMaxWidth().background(InkCanvasColor).padding(start = 10.dp, end = 6.dp, top = 5.dp)) {
+    val skin = LocalRetainColors.current
+    // 资料加载期间保留相同高度。标签可见部分 36dp，整行热区 44dp。
+    BoxWithConstraints(Modifier.fillMaxWidth().height(RetainSize.control).background(skin.bg).padding(start = 10.dp, end = 6.dp)) {
         val tabWidth = ((maxWidth - 54.dp) / 3).coerceIn(168.dp, 356.dp)
-        LaunchedEffect(active, maxWidth) {
-            state.scrollToItem(tabs.opened.indexOfFirst { it.documentId == active }.coerceAtLeast(0))
+        val activeIndex = tabs.opened.indexOfFirst { it.documentId == active }
+        LaunchedEffect(active, activeIndex, maxWidth) {
+            if (activeIndex >= 0) state.scrollToItem(activeIndex)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             LazyRow(Modifier.weight(1f, fill = false), state, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 items(tabs.opened, key = { it.documentId }) { book ->
                     val selected = book.documentId == active
-                    val color = if (selected) InkBlue else InkMuted
-                    Row(
-                        Modifier.width(tabWidth).height(42.dp).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                            .background(if (selected) Color.White else Color.White.copy(alpha = 0.35f)),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { tabs.activate(book) }
-                            .padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(RetainIcons.File, null, Modifier.size(17.dp), tint = color)
-                            Spacer(Modifier.width(7.dp))
-                            Text(book.title.ifBlank { book.sourceFilename }, color = color, fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val color = if (selected) skin.accent else skin.muted
+                    Box(Modifier.width(tabWidth).fillMaxHeight()) {
+                        Box(
+                            Modifier.fillMaxWidth().height(36.dp).align(Alignment.Center)
+                                .background(if (selected) skin.paper else skin.paper.fade(0.45f),
+                                    RoundedCornerShape(12.dp)),
+                        )
+                        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).fillMaxHeight().selectable(selected, role = Role.Tab) { tabs.activate(book) }
+                                .padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(RetainIcons.File, null, Modifier.size(17.dp), tint = color)
+                                Spacer(Modifier.width(7.dp))
+                                Text(book.title.ifBlank { book.sourceFilename }, color = color, fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (tabs.opened.size > 1) InkIcon(RetainIcons.Close, "关闭标签 ${book.title}", side = RetainSize.control,
+                                iconSize = 15.dp, tint = color) { tabs.close(book) }
                         }
-                        if (tabs.opened.size > 1) InkIcon(RetainIcons.Close, "关闭标签 ${book.title}", side = 34.dp,
-                            iconSize = 15.dp, tint = color) { tabs.close(book) }
                     }
                 }
             }
-            InkIcon(RetainIcons.Plus, "添加资料", tint = InkBlue) { tabs.picking = true }
+            InkIcon(RetainIcons.Plus, "添加资料", side = RetainSize.control, tint = skin.accent) { tabs.picking = true }
         }
     }
 }

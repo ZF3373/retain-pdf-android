@@ -3,6 +3,7 @@ package com.retainpdf.android.core.sync
 import com.retainpdf.android.core.Json
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /** 每个字段的时钟(含 `@`、`^` 的附加键)。 */
 typealias Clocks = Map<String, String>
@@ -39,7 +40,7 @@ object SyncMerge {
     const val CONFLICT_COPY_NOTICE = "（同步冲突副本：这条笔记在两台设备上同时改过，这是没有留在原处的那一份）\n\n"
 
     /** 比任何真的改动都早的时钟。 */
-    private fun baseline(rank: Int, device: String): String = "%013d-%06d-%s".format(rank, 0, device)
+    private fun baseline(rank: Int, device: String): String = "%013d-%06d-%s".format(Locale.ROOT, rank, 0, device)
 
     private const val BASELINE_CEILING = "0000000000002"
 
@@ -330,7 +331,7 @@ object SyncMerge {
                 origin is Origin.New -> origin.clock
                 origin is Origin.Found -> {
                     val ms = (changedMs(kind, field, rows) ?: origin.fallbackMs).coerceAtMost(origin.nowMs)
-                    "%013d-%06d-%s".format(maxOf(ms, 2), 0, device)
+                    "%013d-%06d-%s".format(Locale.ROOT, maxOf(ms, 2), 0, device)
                 }
                 else -> error("unreachable")
             }

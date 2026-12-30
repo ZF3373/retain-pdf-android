@@ -10,7 +10,7 @@ sealed class Fetched {
 }
 
 /**
- * 「存文件」这一层:本机目录(网盘客户端同步的文件夹)或 WebDAV。
+ * 同步存储后端，支持本机目录、WebDAV 和 GitHub 私有仓库。
  * 路径相对同步文件夹的根,`/` 分隔、只有 ASCII。与电脑版 store.rs 的 Backend 一致。
  */
 interface SyncBackend {

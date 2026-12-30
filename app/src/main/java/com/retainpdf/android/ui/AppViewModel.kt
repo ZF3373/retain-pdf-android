@@ -2,6 +2,9 @@ package com.retainpdf.android.ui
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.retainpdf.android.data.AppDatabase
@@ -68,11 +71,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing
 
-    var searchQuery: String? = null
+    // 连续两次筛选可能得到同一份书单（尤其是空列表），筛选控件仍需刷新。
+    var searchQuery by mutableStateOf<String?>(null)
         private set
-    var statusFilter: String? = null
+    var statusFilter by mutableStateOf<String?>(null)
         private set
-    var collectionFilter: String? = null
+    var collectionFilter by mutableStateOf<String?>(null)
         private set
 
     init {
@@ -323,7 +327,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         id
     }
 
-    fun askAi(conversationId: String, bookTitle: String?, question: String, imagePng: ByteArray? = null): Boolean {
+    internal fun askAi(
+        conversationId: String, documentId: String?, question: String, imagePng: ByteArray? = null,
+        includePaper: Boolean = false, reader: ReaderPaper? = null,
+    ): Boolean {
         // 先占用发送状态，避免快速连点时启动两个请求。流式文本只属于发起请求的对话。
         val request = StreamingReply(conversationId)
         if (!_reply.compareAndSet(null, request)) return false
@@ -335,7 +342,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val saved = request.copy(questionSaved = true)
                 val text = StringBuilder()
                 withContext(Dispatchers.IO) {
-                    ai.ask(conversationId, bookTitle, question, imagePng, onQuestionSaved = { publish(saved) }) { delta ->
+                    ai.ask(conversationId, documentId, question, imagePng,
+                        readPages = if (includePaper && documentId != null) ({ paperPages(documentId, reader) }) else null,
+                        onQuestionSaved = { publish(saved) },
+                    ) { delta ->
                         publish(saved.copy(text = text.append(delta).toString()))
                     }
                 }

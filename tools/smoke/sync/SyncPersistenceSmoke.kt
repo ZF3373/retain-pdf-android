@@ -4,6 +4,7 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -11,18 +12,26 @@ import androidx.test.uiautomator.Until
 import com.retainpdf.android.core.db.ConstraintException
 import com.retainpdf.android.core.db.ForeignKeyException
 import com.retainpdf.android.core.sync.FolderBackend
+import com.retainpdf.android.core.sync.GitHubBackend
+import com.retainpdf.android.core.sync.PaperSource
 import com.retainpdf.android.core.sync.SyncDb
 import com.retainpdf.android.core.sync.SyncEngine
+import com.retainpdf.android.data.AiChat
 import com.retainpdf.android.data.AppDatabase
+import com.retainpdf.android.data.BookNotes
+import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.Library
 import com.retainpdf.android.data.db.AndroidSql
 import com.retainpdf.android.data.db.Schema
 import com.retainpdf.android.data.db.SyncSchema
+import com.retainpdf.android.fixtures.GitHubFixture
 import com.retainpdf.android.ui.PdfDocumentHolder
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.Locale
 
 /** 分两次启动测试进程。第二次只有接收端的数据库和文件，不能靠重新同步通过。 */
 class SyncPersistenceSmoke {
@@ -96,6 +105,87 @@ class SyncPersistenceSmoke {
         } finally {
             pdf.close()
         }
+    }
+
+    private fun drive(port: Int, name: String): SyncEngine {
+        val backend = GitHubBackend(PaperSource("sample/library", "", ""), "syncqa",
+            File(db.dataRoot, "sync-work"), "http://127.0.0.1:$port/".toHttpUrl())
+        return SyncEngine(db.syncDb, db.dataRoot, backend, name)
+    }
+
+    // 只改变当前测试进程的数字格式。两台设备通过 adb 端口转发访问同一份内存仓库。
+    @Test fun githubHost() {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"))
+            GitHubFixture(token = "syncqa").use { remote ->
+                val engine = drive(remote.api.port, "Tablet")
+                fun importBook(name: String, pages: Int): String {
+                    val file = File(context.cacheDir, "$name.pdf")
+                    pdf(file, pages)
+                    return library.importPdf(file, file.name, pages)
+                }
+                val id = importBook("Paper", 1)
+                val removed = importBook("Remove", 3)
+                val removedPdf = checkNotNull(library.sourcePdf(checkNotNull(library.book(removed))))
+                pdf(File(db.dataRoot, translation), 2)
+                db.use { sql ->
+                    sql.exec("""INSERT INTO jobs(job_id,document_id,status,created_at,updated_at,command_json,request_json,log_tail_json)
+                        VALUES('j',?,'succeeded','t','t','[]','{}','[]')""", listOf(id))
+                    sql.exec("INSERT INTO artifacts VALUES('j', ?)", listOf("""{"output_pdf":"$translation"}"""))
+                }
+                library.addFavorite(id, 1, BookPane.TRANSLATED, "Quote", "Original")
+                assertEquals("conv-main-$id-0001", AiChat(db).ensureMainConversation(id, "Discussion"))
+                val sent = engine.runCycle()
+                assertEquals(3, sent.blobsUploaded)
+                assertTrue(sent.maintenanceError, sent.maintenanceError == null)
+                check(File(context.dataDir, "drive-port-${remote.api.port}").createNewFile())
+                val deadline = SystemClock.elapsedRealtime() + 90_000
+                while (!File(context.filesDir, "peer-done").exists()) {
+                    check(SystemClock.elapsedRealtime() < deadline) { "Peer did not finish" }
+                    SystemClock.sleep(100)
+                }
+                val writes = remote.commits
+                val received = engine.runCycle()
+                assertEquals(0, received.pending + received.rejected)
+                assertTrue(received.deleted > 0 && !removedPdf.exists())
+                val book = library.books().single()
+                assertEquals(id, book.documentId)
+                assertEquals("Updated", book.title)
+                assertEquals("done", book.readingStatus)
+                val note = library.favorites(id).single()
+                assertEquals("Reply", note.note)
+                assertTrue(note.important)
+                assertEquals(0, engine.runCycle().applied)
+                assertEquals(writes, remote.commits)
+            }
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
+
+    @Test fun githubPeer() {
+        check(library.books().isEmpty())
+        val port = checkNotNull(InstrumentationRegistry.getArguments().getString("port")).toInt()
+        val engine = drive(port, "Peer")
+        val received = engine.runCycle()
+        assertEquals(0, received.pending + received.rejected)
+        assertEquals(3, received.filesWritten)
+        val book = library.books().single { it.title == "Paper" }
+        PdfDocumentHolder(checkNotNull(library.sourcePdf(book))).use { assertEquals(1, it.pageCount) }
+        PdfDocumentHolder(checkNotNull(library.translatedPdf("j"))).use { assertEquals(2, it.pageCount) }
+        assertEquals(book.documentId, library.conversations().single().documentId)
+        val note = library.favorites(book.documentId).single()
+        assertEquals("Original", note.note)
+        assertEquals(BookPane.TRANSLATED, note.pane)
+        assertEquals(1, note.pageIdx)
+        library.updateTitle(book.documentId, "Updated")
+        library.updateReadingStatus(book.documentId, "done")
+        assertTrue(db.use { BookNotes(it).edit(note, "Reply", true, library.nowIso()) })
+        library.deleteBook(library.books().single { it.title == "Remove" }.documentId)
+        val reply = engine.runCycle()
+        assertTrue(reply.exported > 0)
+        assertEquals(0, reply.rejected + reply.pending)
     }
 
     @Test fun receive() {

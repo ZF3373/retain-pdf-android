@@ -2,21 +2,28 @@ package com.retainpdf.android.sync
 
 import android.content.Context
 import android.net.Uri
-import com.retainpdf.android.core.sync.FolderBackend
+import com.retainpdf.android.core.sync.GitHubBackend
+import com.retainpdf.android.core.sync.PaperSource
+import com.retainpdf.android.core.sync.PaperSyncException
 import com.retainpdf.android.core.sync.SafBackend
 import com.retainpdf.android.core.sync.SyncBackend
 import com.retainpdf.android.core.sync.SyncEngine
 import com.retainpdf.android.core.sync.SyncPeer
 import com.retainpdf.android.core.sync.SyncReport
+import com.retainpdf.android.core.sync.SyncStore
 import com.retainpdf.android.core.sync.WebDavBackend
 import com.retainpdf.android.core.sync.WebDavConfig
+import com.retainpdf.android.core.sync.githubEndpoint
+import com.retainpdf.android.core.sync.syncTarget
 import com.retainpdf.android.data.AppDatabase
+import com.retainpdf.android.data.GitHubAccount
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -24,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import org.json.JSONObject
 import java.io.File
 import java.time.Instant
@@ -55,8 +63,12 @@ data class SyncStatus(
  * 同步服务:设置、后台每 60 秒一轮、立即同步。
  * 同一时间只跑一轮(Mutex);结果记进 sync_state 的 last_run。
  */
-class SyncManager private constructor(private val context: Context) {
+class SyncManager internal constructor(
+    private val context: Context,
+    private val githubApi: HttpUrl = githubEndpoint,
+) {
     private val db = AppDatabase.get(context)
+    private val github = GitHubAccount(context, forSync = true)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runMutex = Mutex()
     private var loopJob: Job? = null
@@ -118,7 +130,7 @@ class SyncManager private constructor(private val context: Context) {
     ): String? {
         val current = settings()
         val nextTransport = transport ?: current.transport
-        if (nextTransport !in setOf("folder", "webdav")) return "同步方式只能是 folder 或 webdav"
+        if (nextTransport !in setOf("folder", "webdav", "github")) return "请选择同步方式"
         val nextFolder = folderUri ?: current.folderUri
         val nextUrl = (webdavUrl ?: current.webdavUrl)?.trim()
         val nextEnabled = enabled ?: current.enabled
@@ -126,6 +138,7 @@ class SyncManager private constructor(private val context: Context) {
         if (nextEnabled) {
             when (nextTransport) {
                 "folder" -> if (nextFolder.isNullOrEmpty()) return "请先选择同步文件夹"
+                "github" -> if (github.source() == null) return "请先验证并保存 GitHub 网盘设置"
                 "webdav" -> {
                     if (nextUrl.isNullOrEmpty()) return "请填写 WebDAV 地址"
                     val error = checkWebdavUrl(nextUrl)
@@ -161,9 +174,49 @@ class SyncManager private constructor(private val context: Context) {
         return null
     }
 
-    private fun backend(): SyncBackend? {
-        val settings = settings()
+    internal fun githubSource() = github.source()
+
+    private fun gitHubBackend(source: PaperSource, credential: String) =
+        GitHubBackend(source, credential, File(db.dataRoot, "sync-work"), githubApi)
+
+    /** 复用与同步相同的互斥锁，避免运行中的书库突然换到另一个仓库。 */
+    internal suspend fun configureGitHub(
+        source: PaperSource, token: String, deviceName: String, enable: Boolean,
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        runMutex.withLock {
+            try {
+                if (deviceName.length > 64) return@withLock false to "设备名最多 64 个字"
+                val target = source.syncTarget()
+                val credential = token.trim().ifEmpty { github.tokenFor(target) }
+                val backend = gitHubBackend(target, credential)
+                val latency = probe(backend)
+                if (!enable) return@withLock true to "读写测试通过（${latency}ms），未修改分支"
+                ensureActive()
+                github.save(target, credential)
+                val error = updateSettings(enabled = true, transport = "github", deviceName = deviceName)
+                if (error != null) return@withLock false to error
+                true to "GitHub 网盘已开启"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false to ((e as? PaperSyncException)?.message ?: "无法验证 GitHub 网盘，请检查网络、仓库和分支")
+            }
+        }
+    }
+
+    internal suspend fun clearGitHub() = withContext(Dispatchers.IO) {
+        runMutex.withLock {
+            if (settings().transport == "github") updateSettings(enabled = false)
+            github.clear()
+        }
+    }
+
+    private fun backend(settings: SyncSettings): SyncBackend? {
         return when (settings.transport) {
+            "github" -> {
+                val source = github.source() ?: throw PaperSyncException("请重新保存 GitHub 网盘设置")
+                gitHubBackend(source, github.tokenFor(source))
+            }
             "webdav" -> {
                 val url = settings.webdavUrl ?: return null
                 WebDavBackend.create(
@@ -171,10 +224,20 @@ class SyncManager private constructor(private val context: Context) {
                     File(db.dataRoot, "sync-work"),
                 )
             }
-            else -> {
+            "folder" -> {
                 val uri = settings.folderUri ?: return null
                 SafBackend(context, Uri.parse(uri))
             }
+            else -> null
+        }
+    }
+
+    private fun probe(backend: SyncBackend): Long {
+        val store = SyncStore(backend, File(db.dataRoot, "sync-work"))
+        return try {
+            store.probe()
+        } finally {
+            store.endCycle()
         }
     }
 
@@ -194,19 +257,13 @@ class SyncManager private constructor(private val context: Context) {
                         File(db.dataRoot, "sync-work"),
                     )
                 }
-                else -> {
+                "folder" -> {
                     val uri = folderUri ?: settings().folderUri ?: return@withContext false to "请先选择同步文件夹"
                     SafBackend(context, Uri.parse(uri))
                 }
+                else -> return@withContext false to "请选择同步方式"
             }
-            val store = com.retainpdf.android.core.sync.SyncStore(backend, File(db.dataRoot, "sync-work"))
-            try {
-                val latency = store.probe()
-                true to "连接正常(${latency}ms)"
-            } finally {
-                // Probe failures must also clear SAF/WebDAV temporary files and caches.
-                store.endCycle()
-            }
+            true to "连接正常(${probe(backend)}ms)"
         } catch (e: Exception) {
             false to (e.message ?: e.toString())
         }
@@ -223,13 +280,13 @@ class SyncManager private constructor(private val context: Context) {
             _status.value = _status.value.copy(running = true, lastError = null)
             val startedAt = Instant.now().toString()
             try {
-                val backend = backend() ?: run {
+                val backend = backend(settings) ?: run {
                     _status.value = _status.value.copy(running = false, lastError = "同步已开启,但还没有填写同步位置")
                     return@withLock null
                 }
                 val engine = SyncEngine(db.syncDb, db.dataRoot, backend, settings.deviceName)
-                val report = engine.runCycle()
-                val peers = engine.peers()
+                var peers = emptyList<SyncPeer>()
+                val report = engine.runCycle { peers = engine.peers() }
                 val lastRun = report.toJson()
                     .put("started_at", startedAt)
                     .put("finished_at", Instant.now().toString())

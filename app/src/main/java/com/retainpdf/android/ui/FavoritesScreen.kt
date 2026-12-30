@@ -1,12 +1,29 @@
 package com.retainpdf.android.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,56 +69,57 @@ internal fun FavoritesScreen(
         return
     }
     Column(Modifier.fillMaxSize().padding(horizontal = inset)) {
-        OutlinedTextField(
-            value = query, onValueChange = { query = it }, singleLine = true,
+        RetainSearchField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = if (sidebar) "搜索本书摘录或笔记" else "搜索书名、摘录或笔记",
             modifier = Modifier.padding(top = 10.dp).fillMaxWidth(),
-            label = { Text(if (sidebar) "搜索本书摘录或笔记" else "搜索书名、摘录或笔记") },
-            leadingIcon = { Icon(RetainIcons.Search, null, Modifier.size(18.dp)) },
-            trailingIcon = if (query.isEmpty()) null else {
-                { IconButton(onClick = { query = "" }) { Icon(RetainIcons.Close, "清除笔记搜索", Modifier.size(16.dp)) } }
-            },
+            onClear = { query = "" },
         )
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(top = 10.dp, bottom = 4.dp).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             NoteFilter.entries.forEach { option ->
-                FilterChip(selected = option == filter, onClick = { filter = option }, label = { Text(option.label) })
+                RetainChip(option.label, selected = option == filter, onClick = { filter = option })
             }
             Text("${visible.size} 条", color = skin.muted, style = MaterialTheme.typography.labelMedium)
         }
         if (visible.isEmpty()) {
-            Text("没有符合条件的收藏", color = skin.muted, modifier = Modifier.padding(vertical = 16.dp))
+            EmptyState(
+                RetainIcons.Search, "没有符合条件的收藏", "换个关键词，或把筛选切回「全部」",
+                Modifier.fillMaxWidth().padding(top = 24.dp),
+            ) {
+                RetainChip("清除筛选", selected = false, onClick = { query = ""; filter = NoteFilter.ALL })
+            }
         }
         key(query, filter) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = if (sidebar) 16.dp else 100.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(visible, key = { it.favoriteId }) { row ->
-                    Card(onClick = { onOpenBook(row) }, modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = if (sidebar) skin.bg else skin.paper)) {
-                        Column(Modifier.padding(start = 14.dp, end = 10.dp, bottom = 12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (!sidebar) Text(row.bookTitle ?: "未命名", modifier = Modifier.weight(1f),
-                                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (row.important) Text("重要", Modifier.padding(end = 8.dp), color = skin.gold,
-                                    style = MaterialTheme.typography.labelMedium)
-                                Text(row.location, style = MaterialTheme.typography.labelMedium, color = skin.accent)
-                                if (sidebar) Spacer(Modifier.weight(1f))
-                                IconButton(onClick = { onAction(FavoriteAction(row)) }) {
-                                    Icon(RetainIcons.Edit, "编辑笔记", Modifier.size(18.dp), tint = skin.muted)
-                                }
-                                IconButton(onClick = { onAction(FavoriteAction(row, deleting = true)) }) {
-                                    Icon(RetainIcons.Trash, "删除收藏", Modifier.size(18.dp), tint = skin.muted)
-                                }
-                            }
-                            if (row.quoteText.isNotBlank()) Text(row.quoteText,
-                                style = MaterialTheme.typography.bodyMedium, color = skin.ink,
-                                maxLines = if (sidebar) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-                            if (row.note.isNotBlank()) Text(row.note, Modifier.padding(top = 5.dp),
-                                style = MaterialTheme.typography.bodySmall, color = skin.muted,
-                                maxLines = if (sidebar) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-                            if (!sidebar) TextButton(onClick = { onOpenBook(row) }, contentPadding = PaddingValues(0.dp)) {
-                                Text("跳转到收藏页")
-                            }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .paperCard(skin, container = if (sidebar) skin.bg else skin.paper)
+                            .clickable { onOpenBook(row) }
+                            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 14.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!sidebar) Text(row.bookTitle ?: "未命名", modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (row.important) StatusBadge("重要", RetainIcons.Bookmark, BadgeKind.SECONDARY,
+                                Modifier.padding(end = 8.dp))
+                            Text(row.location, style = MaterialTheme.typography.labelMedium, color = skin.accent)
+                            if (sidebar) Spacer(Modifier.weight(1f))
+                            RetainIconButton(RetainIcons.Edit, "编辑笔记", { onAction(FavoriteAction(row)) })
+                            RetainIconButton(RetainIcons.Trash, "删除收藏", { onAction(FavoriteAction(row, deleting = true)) })
                         }
+                        if (row.quoteText.isNotBlank()) Text(row.quoteText, Modifier.padding(top = 2.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = skin.muted,
+                            maxLines = if (sidebar) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                        if (row.note.isNotBlank()) Text(row.note, Modifier.padding(top = 6.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = skin.ink,
+                            maxLines = if (sidebar) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                        if (!sidebar) RetainChip("跳转到收藏页", selected = false, onClick = { onOpenBook(row) },
+                            modifier = Modifier.padding(top = 8.dp), icon = RetainIcons.BookOpen)
                     }
                 }
             }
@@ -116,6 +134,7 @@ internal fun FavoriteActionDialog(vm: AppViewModel, action: FavoriteAction, clos
     val (row, deleting) = action
     val skin = LocalRetainColors.current
     val scope = rememberCoroutineScope()
+    val dialog = rememberRetainDialogState()
     var note by remember(action) { mutableStateOf(row.note) }
     var important by remember(action) { mutableStateOf(row.important) }
     var saving by remember(action) { mutableStateOf(false) }
@@ -124,9 +143,13 @@ internal fun FavoriteActionDialog(vm: AppViewModel, action: FavoriteAction, clos
     val valid = deleting || ((note != row.note || important != row.important) &&
         (note.isNotBlank() || row.quoteText.isNotBlank()))
     RetainDialog(
-        onDismiss = { if (!saving) close() },
+        onDismiss = close,
+        dismissEnabled = !saving,
+        state = dialog,
+        closeOnConfirm = false,
         title = if (deleting) "删除这条收藏？" else "编辑笔记",
         confirmLabel = if (deleting) "确认删除" else "保存笔记",
+        confirmTone = if (deleting) RetainTone.DANGER else RetainTone.SOLID,
         confirmEnabled = valid && !saving && !stale,
         onConfirm = {
             if (!saving && !stale && valid) {
@@ -135,7 +158,7 @@ internal fun FavoriteActionDialog(vm: AppViewModel, action: FavoriteAction, clos
                 scope.launch {
                     try {
                         val changed = if (deleting) vm.deleteFavorite(row) else vm.editFavorite(row, note, important)
-                        if (changed) close() else stale = true
+                        if (changed) dialog.dismiss { close() } else stale = true
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -147,17 +170,20 @@ internal fun FavoriteActionDialog(vm: AppViewModel, action: FavoriteAction, clos
             }
         },
     ) {
-        Text("${row.bookTitle.orEmpty()} · ${row.location}", color = skin.accent)
-        if (row.quoteText.isNotBlank()) Text(row.quoteText, Modifier.padding(vertical = 8.dp), color = skin.muted)
+        Text("${row.bookTitle.orEmpty()} · ${row.location}", color = skin.accent, style = MaterialTheme.typography.labelMedium)
+        if (row.quoteText.isNotBlank()) Text(row.quoteText, color = skin.muted)
         if (deleting) {
             if (row.note.isNotBlank()) Text(row.note)
-            Text("摘录和笔记将一起移入回收站。开启同步后，其他设备也会删除这条收藏。",
-                Modifier.padding(top = 10.dp), color = skin.danger)
+            Text("摘录和笔记将一起移入回收站。开启同步后，其他设备也会删除这条收藏。", color = skin.danger)
         } else {
-            OutlinedTextField(value = note, onValueChange = { note = it }, enabled = !saving, readOnly = stale,
-                label = { Text("笔记内容") }, modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 8)
-            FilterChip(selected = important, onClick = { important = !important }, enabled = !saving && !stale,
-                label = { Text(if (important) "已标为重要" else "标为重要") })
+            RetainField(
+                value = note, onValueChange = { note = it }, label = "笔记内容",
+                modifier = Modifier.fillMaxWidth(), enabled = !saving, readOnly = stale, minLines = 3, maxLines = 8,
+            )
+            RetainChip(
+                label = if (important) "已标为重要" else "标为重要", selected = important,
+                onClick = { important = !important }, icon = RetainIcons.Bookmark, enabled = !saving && !stale,
+            )
             if (note.isBlank()) Text(if (row.quoteText.isBlank()) "没有摘录时，请保留笔记内容。" else "清空笔记后仍保留摘录。", color = skin.muted)
         }
         if (stale) Text("收藏已更新或删除，请重新打开。" + if (deleting) "" else "可先复制上方草稿。", color = skin.danger)

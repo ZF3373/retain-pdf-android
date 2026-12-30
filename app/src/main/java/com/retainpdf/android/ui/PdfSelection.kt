@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
 import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.data.IMAGE_QUESTION_PREFIX
+import com.retainpdf.android.data.TEXT_QUESTION_PREFIX
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripperByArea
 import com.tom_roush.pdfbox.text.TextPosition
@@ -27,7 +28,7 @@ internal data class PdfSelection(
         if (excerpt == null) return "$IMAGE_QUESTION_PREFIX$label】\n${prompt.trim()}"
         require(excerpt.isNotBlank())
         val quote = excerpt.trim().prependIndent("> ")
-        return "【选区文字 · $label】\n$quote\n\n${prompt.trim()}"
+        return "$TEXT_QUESTION_PREFIX$label】\n$quote\n\n${prompt.trim()}"
     }
 }
 

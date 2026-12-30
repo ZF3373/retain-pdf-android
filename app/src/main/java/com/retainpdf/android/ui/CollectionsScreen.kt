@@ -1,30 +1,22 @@
 package com.retainpdf.android.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,27 +30,30 @@ import com.retainpdf.android.data.BookRow
 import com.retainpdf.android.data.CollectionRow
 
 @Composable
-fun CollectionsScreen(vm: AppViewModel, onOpenCollection: (String) -> Unit) {
+fun CollectionsScreen(
+    vm: AppViewModel,
+    bottomBar: @Composable BoxScope.() -> Unit = {},
+    onOpenCollection: (String) -> Unit,
+) {
     val collections by vm.collections.collectAsState()
     var showCreate by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CollectionRow?>(null) }
     val skin = LocalRetainColors.current
-    Scaffold(
-        containerColor = skin.bg,
-        floatingActionButton = {
-            FloatingActionButton(onClick = { showCreate = true }, containerColor = skin.accent, contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary, shape = androidx.compose.foundation.shape.CircleShape) { Icon(RetainIcons.Plus, "新建合集") }
-        },
-    ) { padding ->
+    RetainListWithFab(bottomBar, "新建合集", { showCreate = true }) { bottomInset ->
         if (collections.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(RetainIcons.Layers, "还没有合集", "把同主题的书收进一个合集,同步到电脑版")
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 12.dp)) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = bottomInset),
+            ) {
                 items(collections, key = { it.collectionId }) { collection ->
-                    Card(
-                        Modifier.fillMaxWidth().padding(vertical = 5.dp).clickable { onOpenCollection(collection.collectionId) },
-                        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = skin.paper),
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp)
+                            .paperCard(skin)
+                            .clickable { onOpenCollection(collection.collectionId) },
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(RetainIcons.Layers, null, tint = skin.accent)
@@ -67,8 +62,8 @@ fun CollectionsScreen(vm: AppViewModel, onOpenCollection: (String) -> Unit) {
                                 Text(collection.name, style = MaterialTheme.typography.titleMedium)
                                 Text("${collection.count} 本", style = MaterialTheme.typography.bodySmall, color = skin.muted)
                             }
-                            IconButton(onClick = { renameTarget = collection }) { Icon(RetainIcons.Edit, "重命名", Modifier.size(18.dp), tint = skin.muted) }
-                            IconButton(onClick = { vm.deleteCollection(collection.collectionId) }) { Icon(RetainIcons.Trash, "删除", Modifier.size(18.dp), tint = skin.muted) }
+                            RetainIconButton(RetainIcons.Edit, "重命名", { renameTarget = collection })
+                            RetainIconButton(RetainIcons.Trash, "删除", { vm.deleteCollection(collection.collectionId) }, tone = RetainTone.DANGER)
                         }
                     }
                 }
@@ -99,7 +94,7 @@ fun NameDialog(title: String, initial: String = "", onDismiss: () -> Unit, onCon
         onConfirm = { onConfirm(name.trim()) },
         confirmEnabled = name.isNotBlank(),
     ) {
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true)
+        RetainField(value = name, onValueChange = { name = it }, label = "名称", modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -126,15 +121,16 @@ fun MembershipDialog(vm: AppViewModel, book: BookRow, onDismiss: () -> Unit) {
                     Row(
                         Modifier.fillMaxWidth().clickable {
                             selected = if (collection.collectionId in selected) selected - collection.collectionId else selected + collection.collectionId
-                        }.padding(vertical = 4.dp),
+                        }.defaultMinSize(minHeight = 48.dp).padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(
+                        RetainSwitch(
                             checked = collection.collectionId in selected,
                             onCheckedChange = { checked ->
                                 selected = if (checked) selected + collection.collectionId else selected - collection.collectionId
                             },
                         )
+                        Spacer(Modifier.width(12.dp))
                         Text(collection.name)
                     }
                 }

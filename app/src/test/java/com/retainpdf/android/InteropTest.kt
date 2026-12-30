@@ -1,6 +1,10 @@
 package com.retainpdf.android
 
+import com.retainpdf.android.core.sync.GitHubBackend
+import com.retainpdf.android.core.sync.PaperSource
+import com.retainpdf.android.core.sync.SyncEngine
 import com.retainpdf.android.data.BookNotes
+import com.retainpdf.android.fixtures.GitHubFixture
 import com.retainpdf.android.data.BookPane
 import com.retainpdf.android.ui.PageExcerpt
 import com.retainpdf.android.ui.QuestionPages
@@ -65,6 +69,38 @@ class InteropTest {
 
     private fun rustSyncEager(name: String): JSONObject =
         JSONObject(rust("sync-eager", rustRoot(name).absolutePath, folder.absolutePath, name))
+
+    @Test
+    fun githubTreeExchangesFormatSevenWithRustFolder() {
+        GitHubFixture().use { remote ->
+            val tablet = kt("tablet")
+            val source = PaperSource(remote.repository, remote.branch, "books")
+            val backend = GitHubBackend(source, remote.token, File(tablet.root, "sync-work"), remote.api)
+            val engine = SyncEngine(tablet.db, tablet.root, backend, "tablet")
+            tablet.addBook(doc, job, upload, "succeeded")
+            tablet.addNote("note-1", doc, "from tablet")
+            assertTrue(engine.runCycle().exported > 0)
+            // 模拟电脑将同一个仓库子目录更新到本地，Rust 直接读取原文件，不做协议转换。
+            remote.files.forEach { (path, bytes) ->
+                assertTrue(path.startsWith("books/"))
+                val file = File(folder, path.removePrefix("books/"))
+                file.parentFile!!.mkdirs()
+                file.writeBytes(bytes)
+            }
+            val pc = rustRoot("pc").absolutePath
+            rust("init", pc)
+            assertEquals(0, rustSync("pc").getInt("pending"))
+            assertEquals("from tablet", JSONObject(rust("dump", pc)).getJSONArray("item_notes").getJSONObject(0).getString("body"))
+            assertEquals("%PDF translated", File(pc, "jobs/$job/rendered/book-translated.pdf").readText())
+            rust("edit-note", pc, "note-1", "from desktop")
+            rustSync("pc")
+            folder.walkTopDown().filter { it.isFile }.forEach {
+                remote.files["books/${it.relativeTo(folder).invariantSeparatorsPath}"] = it.readBytes()
+            }
+            assertEquals(0, engine.runCycle().pending)
+            assertEquals("from desktop", tablet.text("SELECT body FROM item_notes WHERE item_id = 'note-1'"))
+        }
+    }
 
     @Test
     fun rustBookArrivesOnAndroid() {

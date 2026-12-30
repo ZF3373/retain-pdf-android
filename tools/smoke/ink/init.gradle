@@ -5,6 +5,7 @@ allprojects {
         android {
             buildTypes.debug.applicationIdSuffix = '.inkqa'
             sourceSets.androidTest.java.srcDir(rootProject.file('tools/smoke/ink'))
+            sourceSets.androidTest.java.srcDir(rootProject.file('app/src/test/java/com/retainpdf/android/fixtures'))
         }
         dependencies {
             androidTestImplementation 'androidx.test:runner:1.6.2'

@@ -1,37 +1,31 @@
 package com.retainpdf.android.ui
 
-import android.content.Intent
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -43,14 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,19 +57,20 @@ private enum class Tab(val key: String, val label: String) {
     FAVORITES("favorites", "收藏"),
     GLOSSARIES("glossaries", "术语表"),
     CONVERSATIONS("ask", "AI 问答"),
+    SYNC("sync", "书库同步"),
     SETTINGS("settings", "设置"),
 }
 
 /**
- * 主页布局照搬电脑版 AppTopBar + AppBottomBar:
- * 顶栏透明——logo 左、白底 pill 分栏居中;添加/搜索/任务/设置收成底部一条居中玻璃浮动栏。
- * 平板宽度充裕,分栏放前四个主 tab;术语表/设置/同步走浮动栏与更多入口。
+ * 主页布局沿用电脑版 AppTopBar + AppBottomBar 的结构:
+ * 顶栏只放品牌和主分栏,添加/搜索/同步/设置收进底部一条浮动栏,
+ * 高频操作都在拇指或食指自然可达的屏幕下缘和上缘。
  */
 @Composable
 fun MainScreen(vm: AppViewModel) {
     var tab by remember { mutableStateOf(Tab.LIBRARY) }
     var readerBook by remember { mutableStateOf<ReaderRequest?>(null) }
-    var search by remember { mutableStateOf("") }
+    var search by remember(vm) { mutableStateOf(vm.searchQuery.orEmpty()) }
     var renameTarget by remember { mutableStateOf<BookRow?>(null) }
     var deleteTarget by remember { mutableStateOf<BookRow?>(null) }
     var membershipTarget by remember { mutableStateOf<BookRow?>(null) }
@@ -110,6 +105,7 @@ fun MainScreen(vm: AppViewModel) {
             vm.importPdf(uri, filename)
         }
     }
+    val openPicker: () -> Unit = { pdfPicker.launch(arrayOf("application/pdf")) }
 
     val currentReader = readerBook
     if (currentReader != null) {
@@ -123,150 +119,111 @@ fun MainScreen(vm: AppViewModel) {
     val background = if (modelPicker == null && backupTarget == null && !showGitHub) Modifier else {
         Modifier.clearAndSetSemantics { }.focusProperties { canFocus = false }
     }
-    Box(Modifier.fillMaxSize().background(skin.bg)) {
-        Column(background.fillMaxSize().statusBarsPadding()) {
-            // ---- 顶栏:logo 左 + pill 分栏居中(透明,浮在灰底上) ----
-            Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp)) {
-                Row(
-                    Modifier.align(Alignment.CenterStart),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_brand_mark), null,
-                        Modifier.size(26.dp), tint = skin.ink,
-                    )
-                    Text(
-                        "RetainPDF",
-                        fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                        color = skin.ink, letterSpacing = (-0.4).sp,
-                    )
-                }
-                RetainPillTabs(
-                    tabs = listOf(
-                        RetainTab(Tab.LIBRARY.key, Tab.LIBRARY.label, RetainIcons.Library),
-                        RetainTab(Tab.COLLECTIONS.key, Tab.COLLECTIONS.label, RetainIcons.Layers),
-                        RetainTab(Tab.FAVORITES.key, Tab.FAVORITES.label, RetainIcons.Bookmark),
-                        RetainTab(Tab.GLOSSARIES.key, Tab.GLOSSARIES.label, RetainIcons.Glossary),
-                        RetainTab(Tab.CONVERSATIONS.key, Tab.CONVERSATIONS.label, RetainIcons.Sparkles),
-                    ),
-                    active = tab.key,
-                    onChange = { key -> tab = Tab.entries.first { it.key == key } },
-                    modifier = Modifier.align(Alignment.Center),
-                )
-                if (tab == Tab.SETTINGS) {
-                    Text(
-                        "设置",
-                        Modifier.align(Alignment.CenterEnd),
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
-                    )
-                }
-            }
-
-            // ---- 内容 ----
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                when (tab) {
-                    Tab.LIBRARY -> LibraryScreen(
-                        vm,
-                        onOpenBook = { readerBook = ReaderRequest(it) },
-                        onEditTitle = { renameTarget = it },
-                        onDeleteBook = { deleteTarget = it },
-                        onManageCollections = { membershipTarget = it },
-                        onBackup = { backupTarget = BackupScope(it.documentId, it.title) },
-                    )
-                    Tab.COLLECTIONS -> CollectionsScreen(vm, onOpenCollection = { collectionId ->
-                        vm.updateCollectionFilter(collectionId)
-                        tab = Tab.LIBRARY
-                    })
-                    Tab.FAVORITES -> FavoritesScreen(vm, onAction = { favoriteAction = it },
-                        onOpenBook = { readerBook = ReaderRequest(it.documentId, it.pageIdx, it.pane) })
-                    Tab.GLOSSARIES -> GlossariesScreen(vm)
-                    Tab.CONVERSATIONS -> ConversationsScreen(vm)
-                    Tab.SETTINGS -> SettingsScreen(
-                        vm, onBack = { tab = Tab.LIBRARY },
-                        onBackup = { backupTarget = BackupScope(null, "全书库") },
-                        onGitHub = { showGitHub = true },
-                        onShowModels = { request ->
-                            focus.clearFocus()
-                            keyboard?.hide()
-                            modelPicker = request
-                        },
-                    )
-                }
-            }
-        }
-
-        // ---- 底部三合一浮动栏:添加(左) + 搜索(中) + 同步/设置(右) ----
+    // 把浮动栏交给列表绘制。进入聊天时不占输入区，弹窗也能盖住整条浮动栏。
+    val dock: @Composable BoxScope.() -> Unit = {
         Row(
-            background
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 16.dp)
-                .shadow(18.dp, CircleShape, ambientColor = skin.ink.copy(alpha = 0.12f), spotColor = skin.ink.copy(alpha = 0.12f))
-                .background(skin.paper.copy(alpha = 0.92f), CircleShape)
-                .border(1.dp, skin.line.copy(alpha = 0.88f), CircleShape)
+            Modifier.align(Alignment.BottomCenter)
+                .imePadding()
+                .padding(start = 12.dp, end = 12.dp, bottom = 16.dp)
+                .shadow(20.dp, CircleShape, ambientColor = skin.ink.copy(alpha = 0.10f), spotColor = skin.ink.copy(alpha = 0.10f))
+                .background(skin.paper.copy(alpha = 0.97f), CircleShape)
+                .border(1.dp, skin.line.copy(alpha = 0.9f), CircleShape)
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (importing) {
-                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(RetainSize.touch), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = skin.accent)
                 }
             } else {
-                RetainDockButton(RetainIcons.Plus, "添加 PDF", onClick = { pdfPicker.launch(arrayOf("application/pdf")) }, primary = true)
+                RetainDockButton(RetainIcons.Plus, "添加 PDF", onClick = openPicker, primary = true)
             }
             if (tab == Tab.LIBRARY) {
-                Row(
-                    Modifier
-                        .widthIn(min = 280.dp, max = 440.dp)
-                        .height(42.dp)
-                        .background(skin.bg.copy(alpha = 0.86f), CircleShape)
-                        .border(1.dp, skin.line.copy(alpha = 0.7f), CircleShape)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(RetainIcons.Search, null, Modifier.size(15.dp), tint = skin.muted)
-                    Box(Modifier.weight(1f)) {
-                        if (search.isEmpty()) {
-                            Text("搜索书籍、任务或日期", fontSize = 13.sp, color = skin.muted)
-                        }
-                        BasicTextField(
-                            value = search,
-                            onValueChange = {
-                                search = it
-                                vm.updateSearch(it)
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = skin.ink),
-                            cursorBrush = SolidColor(skin.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (search.isNotEmpty()) {
-                        Icon(
-                            RetainIcons.Close, "清除搜索",
-                            Modifier.size(15.dp).clickable {
-                                search = ""
-                                vm.updateSearch("")
-                            },
-                            tint = skin.muted,
-                        )
-                    }
-                }
+                RetainSearchField(
+                    value = search,
+                    onValueChange = {
+                        search = it
+                        vm.updateSearch(it)
+                    },
+                    placeholder = "搜索书籍、任务或日期",
+                    modifier = Modifier.weight(1f, fill = false).widthIn(max = 460.dp),
+                    onClear = {
+                        search = ""
+                        vm.updateSearch("")
+                    },
+                )
             }
             RetainDockButton(
                 RetainIcons.CloudSync, "同步",
-                onClick = { tab = Tab.SETTINGS },
-                badge = if (syncStatus.running) "…" else if (syncStatus.pendingTotal > 0) syncStatus.pendingTotal.toString() else null,
+                onClick = { tab = Tab.SYNC },
+                badge = if (syncStatus.pendingTotal > 0) syncStatus.pendingTotal.toString() else null,
+                busy = syncStatus.running,
+                selected = tab == Tab.SYNC,
             )
-            RetainDockButton(RetainIcons.Settings, "设置", onClick = { tab = Tab.SETTINGS })
+            RetainDockButton(
+                RetainIcons.Settings, "设置",
+                onClick = { tab = Tab.SETTINGS },
+                selected = tab == Tab.SETTINGS,
+            )
+        }
+    }
+    Box(Modifier.fillMaxSize().background(skin.bg)) {
+        Column(background.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            MainHeader(tab) { tab = it }
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
+                val width = if (tab == Tab.LIBRARY) Modifier else Modifier.widthIn(max = 880.dp)
+                Box(width.fillMaxSize()) {
+                    when (tab) {
+                        Tab.LIBRARY -> {
+                            LibraryScreen(
+                                vm,
+                                onOpenBook = { readerBook = ReaderRequest(it) },
+                                onEditTitle = { renameTarget = it },
+                                onDeleteBook = { deleteTarget = it },
+                                onManageCollections = { membershipTarget = it },
+                                onBackup = { backupTarget = BackupScope(it.documentId, it.title) },
+                                onImport = openPicker,
+                            )
+                            Box(
+                                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(130.dp)
+                                    .background(Brush.verticalGradient(listOf(Color.Transparent, skin.bg.fade(0.9f), skin.bg))),
+                            )
+                            dock()
+                        }
+                        Tab.COLLECTIONS -> CollectionsScreen(vm, dock) { collectionId ->
+                            vm.updateCollectionFilter(collectionId)
+                            tab = Tab.LIBRARY
+                        }
+                        Tab.FAVORITES -> {
+                            FavoritesScreen(vm, onAction = { favoriteAction = it },
+                                onOpenBook = { readerBook = ReaderRequest(it.documentId, it.pageIdx, it.pane) })
+                            dock()
+                        }
+                        Tab.GLOSSARIES -> GlossariesScreen(vm, dock)
+                        Tab.CONVERSATIONS -> ConversationsScreen(vm, dock)
+                        Tab.SETTINGS, Tab.SYNC -> {
+                            SettingsScreen(
+                                vm, onBack = { tab = Tab.LIBRARY },
+                                syncOnly = tab == Tab.SYNC,
+                                onBackup = { backupTarget = BackupScope(null, "全书库") },
+                                onGitHub = { showGitHub = true },
+                                onShowModels = { request ->
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    modelPicker = request
+                                },
+                            )
+                            dock()
+                        }
+                    }
+                }
+            }
         }
 
         SnackbarHost(
             snackbar,
-            background.align(Alignment.BottomCenter).padding(bottom = 84.dp),
+            background.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 96.dp),
         )
 
         // 遮罩必须与顶栏、浮动栏同层，不能放进设置页的滚动列。
@@ -299,5 +256,59 @@ fun MainScreen(vm: AppViewModel) {
     }
     membershipTarget?.let { target ->
         MembershipDialog(vm, target, onDismiss = { membershipTarget = null })
+    }
+}
+
+@Composable
+private fun MainHeader(tab: Tab, onChange: (Tab) -> Unit) {
+    val skin = LocalRetainColors.current
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        val stacked = maxWidth < 760.dp * fontScale
+        val showBrand = maxHeight >= 480.dp
+        val tabs: @Composable (Modifier) -> Unit = { modifier ->
+            RetainPillTabs(
+                tabs = listOf(
+                    RetainTab(Tab.LIBRARY.key, Tab.LIBRARY.label, RetainIcons.Library),
+                    RetainTab(Tab.COLLECTIONS.key, Tab.COLLECTIONS.label, RetainIcons.Layers),
+                    RetainTab(Tab.FAVORITES.key, Tab.FAVORITES.label, RetainIcons.Bookmark),
+                    RetainTab(Tab.GLOSSARIES.key, Tab.GLOSSARIES.label, RetainIcons.Glossary),
+                    RetainTab(Tab.CONVERSATIONS.key, Tab.CONVERSATIONS.label, RetainIcons.Sparkles),
+                ),
+                active = tab.key,
+                onChange = { key -> onChange(Tab.entries.first { it.key == key }) },
+                modifier = modifier,
+                scrollable = stacked,
+            )
+        }
+        if (stacked) {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // 低矮的横屏窗口把高度留给内容。
+                if (showBrand) BrandMark()
+                tabs(Modifier)
+            }
+        } else {
+            BrandMark(Modifier.align(Alignment.CenterStart).padding(start = 8.dp))
+            tabs(Modifier.align(Alignment.Center))
+            if (tab == Tab.SETTINGS || tab == Tab.SYNC) {
+                Text(
+                    tab.label, Modifier.align(Alignment.CenterEnd).padding(end = 8.dp),
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrandMark(modifier: Modifier = Modifier) {
+    val skin = LocalRetainColors.current
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(painterResource(R.drawable.ic_brand_mark), null, Modifier.size(26.dp), tint = skin.ink)
+        Text("RetainPDF", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = skin.ink, letterSpacing = (-0.4).sp)
     }
 }

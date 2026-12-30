@@ -8,7 +8,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -103,9 +102,7 @@ internal fun HighlightList(
                                     fontSize = 13.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                                 if (reason != null) Text("仅供查看 · $reason", color = skin.muted, fontSize = 12.sp)
                             }
-                            if (item.removable) IconButton(onClick = { onRemove(item) }) {
-                                Icon(RetainIcons.Trash, "移除平板高亮", Modifier.size(18.dp), tint = skin.muted)
-                            }
+                            if (item.removable) RetainIconButton(RetainIcons.Trash, "移除平板高亮", { onRemove(item) }, tone = RetainTone.DANGER)
                         }
                     }
                 }

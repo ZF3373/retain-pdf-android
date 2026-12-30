@@ -182,10 +182,12 @@ class Library(private val db: AppDatabase) {
     fun translatedJobs(documentId: String): List<JobRow> =
         jobsFor(documentId).filter { it.status == "succeeded" && it.workflow != "ocr" }
 
-    fun sourcePdf(book: BookRow): File? = read { sql ->
+    fun sourcePdf(book: BookRow): File? = sourcePdf(book.documentId)
+
+    private fun sourcePdf(documentId: String): File? = read { sql ->
         sql.query(
             "SELECT stored_path FROM uploads WHERE content_hash = ? ORDER BY uploaded_at DESC",
-            listOf(book.documentId),
+            listOf(documentId),
         ).rows.firstNotNullOfOrNull { resolveDataPath(it[0] as String) }
     }
 
@@ -196,11 +198,9 @@ class Library(private val db: AppDatabase) {
 
     fun translatedPdf(jobId: String): File? = translationOutput(jobId)?.file
 
-    /** 封面/缩略图:documents/<id>/thumbnail.jpg 或 cover.jpg。 */
-    fun thumbnail(documentId: String): File? {
-        val dir = File(File(db.dataRoot, "documents"), documentId)
-        return listOf("thumbnail.jpg", "cover.jpg").map { File(dir, it) }.firstOrNull { it.isFile }
-    }
+    /** 优先使用同步封面。仅当书架需要且没有可用封面时才打开原文。 */
+    suspend fun thumbnail(documentId: String, failed: Set<File> = emptySet()): File? =
+        db.thumbnails.get(documentId, failed) { sourcePdf(documentId) }
 
     fun updateTitle(documentId: String, title: String) {
         val now = nowIso()
@@ -330,6 +330,7 @@ class Library(private val db: AppDatabase) {
         for (jobId in jobIds) File(File(db.dataRoot, "jobs"), jobId).deleteRecursively()
         for (uploadId in uploadIds) File(File(db.dataRoot, "uploads"), uploadId).deleteRecursively()
         File(File(db.dataRoot, "documents"), documentId).deleteRecursively()
+        db.thumbnails.remove(documentId)
     }
 
     // ---------------------------------------------------------------- 合集

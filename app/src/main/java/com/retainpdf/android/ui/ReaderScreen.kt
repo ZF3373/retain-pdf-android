@@ -6,17 +6,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,19 +30,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,10 +56,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +78,9 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private val ReaderWideWidth = 750.dp
+private val InkRailWidth = 60.dp
 
 internal data class ReaderRequest(val documentId: String, val page: Int? = null, val pane: BookPane? = null)
 
@@ -221,8 +219,7 @@ private fun ReaderContent(
     var favoritePage by remember { mutableStateOf<Int?>(null) }
     var favoriteAction by remember { mutableStateOf<FavoriteAction?>(null) }
     var removingHighlight by remember { mutableStateOf<BookHighlight?>(null) }
-    var paragraphNote by remember { mutableStateOf<ParagraphTarget?>(null) }
-    var writingNote by remember { mutableStateOf(false) }
+    var noteDraft by remember { mutableStateOf<NoteDraft?>(null) }
     var showJump by remember { mutableStateOf(false) }
     val tools = ink.tools
     val media = rememberInkMedia(vm, ink)
@@ -280,9 +277,12 @@ private fun ReaderContent(
         // the same time. On other window sizes the conversation remains a pane,
         // but it never dims the document with a modal black scrim.
         val splitAiPanel = panel == ReaderPanel.AI && tabletLandscape
-        val compact = (if (splitAiPanel) maxWidth - aiPanelWidth else maxWidth) < 750.dp
-        // 初始页由 LazyListState 构造器设置。没有挂载列表时调用 scrollToItem 会一直等待布局。
-        val listState = remember(mode, maxWidth, splitAiPanel, ink.enabled, highlightJump) { LazyListState(position.page) }
+        val readerWidth = if (splitAiPanel) maxWidth - aiPanelWidth else maxWidth
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val compact = readerWidth < ReaderWideWidth * fontScale
+        // 宽屏常驻笔具栏空间，切换书写不改变 PDF 的宽度、缩放或页内偏移。
+        val railWidth = if (ink.enabled || !compact) InkRailWidth else 0.dp
+        val listState = remember(mode, readerWidth, railWidth, highlightJump) { LazyListState(position.page) }
         val initial = remember(listState) { position }
         var pendingPanes by remember(listState) {
             mutableStateOf(if (initial.fraction > 0f) pages.panes(mode, initial.page) else emptyList())
@@ -352,15 +352,35 @@ private fun ReaderContent(
             }
         }
         val askButton: @Composable () -> Unit = {
-            Row(Modifier.clip(CircleShape).background(skin.accentWeak).clickable { selecting = true }
-                .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Icon(RetainIcons.ScanText, null, Modifier.size(16.dp), tint = skin.accent)
+            Row(
+                Modifier.clip(CircleShape).background(skin.accentWeak).clickable { selecting = true }
+                    .height(RetainSize.control).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(RetainIcons.ScanText, null, Modifier.size(17.dp), tint = skin.accent)
                 Text("框选提问", color = skin.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+        val aiButton: @Composable () -> Unit = {
+            if (readerWidth < 860.dp * fontScale) {
+                RetainIconButton(RetainIcons.Message, "AI 问答", onClick = { panel = ReaderPanel.AI }, selected = panel == ReaderPanel.AI)
+            } else {
+                val active = panel == ReaderPanel.AI
+                Row(
+                    Modifier.clip(CircleShape).background(if (active) skin.accent else skin.accentWeak)
+                        .clickable { panel = ReaderPanel.AI }.height(RetainSize.control).padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(RetainIcons.Message, null, Modifier.size(17.dp), tint = if (active) MaterialTheme.colorScheme.onPrimary else skin.accent)
+                    Text("AI 问答", color = if (active) MaterialTheme.colorScheme.onPrimary else skin.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
         val aiPane: @Composable () -> Unit = {
-            AiConversationPane(vm, documentId, book, conversationId, { conversationId = it },
+            val paper = ReaderPaper(documentId, currentPage + 1, mode, source, translated)
+            AiConversationPane(vm, paper, book, conversationId, { conversationId = it },
                 onAskPages = {
                     val available = pages.panes(mode, currentPage)
                     val pane = if (BookPane.SOURCE in available) BookPane.SOURCE else BookPane.TRANSLATED
@@ -379,58 +399,68 @@ private fun ReaderContent(
                     .fillMaxHeight()
                     .background(skin.bg),
             ) {
-                if (ink.enabled) {
-                    InkHeader(ink, sheet, media, currentPage, pageCount, { showJump = true }, ::finishWriting, onBack, modeButtons)
-                } else Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp, vertical = 6.dp)) {
-                    if (selecting) Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.fillMaxWidth().background(skin.paper).padding(horizontal = if (compact) 6.dp else 16.dp)) {
+                    val header = Modifier.fillMaxWidth().height(RetainSize.touch)
+                    if (ink.enabled) {
+                        InkHeader(ink, sheet, media, currentPage, pageCount, { showJump = true }, ::finishWriting,
+                            onBack, header, if (compact) null else modeButtons)
+                    } else if (selecting) Row(header, verticalAlignment = Alignment.CenterVertically) {
                         Icon(RetainIcons.ScanText, null, Modifier.size(20.dp), tint = skin.accent)
                         Text("拖动框选段落、公式或图表", Modifier.weight(1f).padding(start = 8.dp), fontSize = 14.sp, color = skin.ink)
-                        TextButton(onClick = { selecting = false }) { Text("取消框选") }
-                    } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ReaderChromeButton(RetainIcons.Back, "返回", onBack)
-                        Text(
-                            book?.title ?: "阅读", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                        )
+                        RetainButton("取消框选", onClick = { selecting = false }, tone = RetainTone.GHOST)
+                    } else Row(header, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RetainIconButton(RetainIcons.Back, "返回", onBack)
+                        if (readerWidth >= 420.dp * fontScale) Text(
+                            book?.title ?: "阅读", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = skin.ink,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 4.dp),
+                        ) else Spacer(Modifier.weight(1f))
                         if (!compact) {
                             modeButtons()
                             Spacer(Modifier.weight(0.3f))
                         }
-                        TextButton(onClick = { showJump = true }) {
-                            Text("${currentPage + 1} / $pageCount", fontSize = 13.sp, color = skin.ink)
+                        Row(
+                            Modifier.clip(CircleShape).background(skin.selection.fade(0.6f))
+                                .clickable { showJump = true }.height(RetainSize.control)
+                                .padding(horizontal = if (compact) 8.dp else 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val pageLabel = if (readerWidth < 360.dp * fontScale && pageCount >= 100) {
+                                "${currentPage + 1}"
+                            } else "${currentPage + 1} / $pageCount"
+                            Text(pageLabel, maxLines = 1, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = skin.ink)
                         }
-                        ReaderChromeButton(RetainIcons.Search, "打开侧栏") {
+                        RetainIconButton(RetainIcons.Search, "打开侧栏", onClick = {
                             sidebarTab = ReaderSidebarTab.SEARCH
                             panel = ReaderPanel.SIDEBAR
-                        }
-                        ReaderChromeButton(RetainIcons.BookmarkPlus, "收藏本页") { favoritePage = currentPage }
-                        ReaderChromeButton(RetainIcons.Edit, "手写批注") {
+                        }, selected = panel == ReaderPanel.SIDEBAR)
+                        RetainIconButton(RetainIcons.BookmarkPlus, "收藏本页", onClick = { favoritePage = currentPage })
+                        RetainIconButton(RetainIcons.Edit, "手写批注", onClick = {
                             tools.enabled = true
                             tools.action = InkAction.DRAW
                             tools.panel = InkPanel.BRUSH
-                        }
+                        })
                         if (!compact) askButton()
-                        ReaderChromeButton(RetainIcons.Message, "AI 问答") { panel = ReaderPanel.AI }
+                        aiButton()
                     }
-                    if (compact) Row(Modifier.align(Alignment.CenterHorizontally).horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (compact) Row(Modifier.align(Alignment.CenterHorizontally).height(RetainSize.control).horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         modeButtons()
-                        if (!selecting) askButton()
+                        if (!ink.enabled && !selecting) askButton()
                     }
                 }
                 if (mode == ReaderMode.SIDE_BY_SIDE) {
-                    Box(Modifier.fillMaxWidth().background(skin.paper.copy(alpha = 0.7f))) {
+                    Box(Modifier.fillMaxWidth().background(skin.paper.fade(0.7f)).padding(end = railWidth)) {
                         Row {
                             Box(Modifier.weight(1f)) { PaneLabel("原文") }
                             Box(Modifier.weight(1f)) { PaneLabel("译文") }
                         }
                         if (!ink.enabled && !selecting) Text(
                             if (pages.panes(mode, currentPage).size == 2) "点按段落对照" else "本页无对照",
-                            Modifier.align(Alignment.Center), color = skin.muted, fontSize = 10.sp,
+                            Modifier.align(Alignment.Center), color = skin.muted, fontSize = 11.sp,
                         )
                     }
                 }
-                Box(Modifier.fillMaxSize().background(if (ink.enabled) InkCanvasColor else skin.bg)) {
+                Box(Modifier.fillMaxSize().background(skin.bg)) {
                     PdfPages(
                         source.takeIf { mode != ReaderMode.TRANSLATED },
                         translated.takeIf { mode != ReaderMode.SOURCE },
@@ -447,13 +477,12 @@ private fun ReaderContent(
                                 ParagraphAction.ASK -> selection = PdfSelection(
                                     target.pane, target.page, target.pair[target.pane].box, target.excerpt,
                                 )
-                                ParagraphAction.FAVORITE, ParagraphAction.NOTE -> {
-                                    paragraphNote = target
-                                    writingNote = action == ParagraphAction.NOTE
-                                }
+                                ParagraphAction.FAVORITE, ParagraphAction.NOTE -> noteDraft = NoteDraft(
+                                    target.page, listOf(target.pane), target.excerpt, action == ParagraphAction.NOTE,
+                                )
                             }
                         },
-                        Modifier.fillMaxSize().padding(end = if (ink.enabled) 60.dp else 0.dp),
+                        Modifier.fillMaxSize().padding(end = railWidth),
                         onPageReady = if (pendingPanes.isEmpty()) null else { pane, page ->
                             if (page == initial.page) pendingPanes = pendingPanes - pane
                         },
@@ -464,7 +493,7 @@ private fun ReaderContent(
                             onBookmark = { favoritePage = currentPage },
                             onChat = { panel = ReaderPanel.AI },
                             onSelection = { selection = it },
-                            onJump = { showJump = true }, modes = modeButtons)
+                            onJump = { showJump = true })
                     }
                 }
             }
@@ -481,7 +510,7 @@ private fun ReaderContent(
             // The AI pane is intentionally non-modal so the document stays at
             // its normal brightness and remains usable beside the conversation.
             if (panel == ReaderPanel.SIDEBAR) {
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)).clickable(
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.10f)).clickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
                 ) { panel = null })
             }
@@ -504,7 +533,7 @@ private fun ReaderContent(
         favoriteAction?.let { FavoriteActionDialog(vm, it) { favoriteAction = null } }
         removingHighlight?.let { mark ->
             RetainDialog(onDismiss = { removingHighlight = null }, title = "移除原文第 ${mark.page + 1} 页的高亮？",
-                confirmLabel = "移除高亮", onConfirm = {
+                confirmLabel = "移除高亮", confirmTone = RetainTone.DANGER, onConfirm = {
                     vm.removeSourceHighlight(documentId, mark)
                     removingHighlight = null
                 }) {
@@ -520,10 +549,10 @@ private fun ReaderContent(
                 confirmEnabled = target != null,
                 onConfirm = { if (target != null) { showJump = false; jumpToPage(target - 1) } },
             ) {
-                OutlinedTextField(
+                RetainField(
                     value = input, onValueChange = { input = it.filter(Char::isDigit).take(9) },
-                    singleLine = true, label = { Text("页码（1–$pageCount）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    label = "页码（1–$pageCount）", modifier = Modifier.fillMaxWidth(),
+                    keyboardType = KeyboardType.Number,
                     isError = input.isNotEmpty() && target == null,
                 )
             }
@@ -532,13 +561,6 @@ private fun ReaderContent(
             FavoriteDialog(page, pages.panes(mode, page), onDismiss = { favoritePage = null }) { pane, quote, note ->
                 vm.addFavorite(documentId, page, pane, quote, note)
                 favoritePage = null
-            }
-        }
-        paragraphNote?.let { target ->
-            FavoriteDialog(target.page, listOf(target.pane), onDismiss = { paragraphNote = null },
-                initialQuote = target.excerpt, writingNote = writingNote) { pane, quote, note ->
-                vm.addFavorite(documentId, target.page, pane, quote, note)
-                paragraphNote = null
             }
         }
         // 进入框选时再注册，优先于横屏右侧已打开的对话处理返回。
@@ -557,6 +579,10 @@ private fun ReaderContent(
                 SelectionDialog(vm, documentId, book, pdf, selected, onDismiss = {
                     selection = null
                     selecting = false
+                }, onSaveNote = { quote ->
+                    selection = null
+                    selecting = false
+                    noteDraft = NoteDraft(selected.page, listOf(selected.pane), quote)
                 }) { id ->
                     selection = null
                     selecting = false
@@ -566,52 +592,52 @@ private fun ReaderContent(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ReaderModes(mode: ReaderMode, pages: ReaderPages, onSelect: (ReaderMode) -> Unit) {
-    val skin = LocalRetainColors.current
-    Row(
-        Modifier.background(skin.selection.copy(alpha = 0.6f), CircleShape)
-            .border(1.dp, skin.line, CircleShape).padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        ReaderMode.entries.forEach { entry ->
-            val selected = mode == entry
-            val enabled = pages.count(entry) > 0
-            val icon = when (entry) {
-                ReaderMode.TRANSLATED -> RetainIcons.Translate
-                ReaderMode.SIDE_BY_SIDE -> RetainIcons.Compare
-                ReaderMode.SOURCE -> RetainIcons.BookOpen
-            }
-            val tint = if (!enabled) skin.muted.copy(alpha = 0.35f) else if (selected) skin.ink else skin.muted
-            Row(
-                Modifier.clip(CircleShape).background(if (selected) skin.paper else Color.Transparent)
-                    .clickable(enabled = enabled) { onSelect(entry) }.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(icon, null, Modifier.size(14.dp), tint = tint)
-                Text(entry.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
+        // 框选 → 提问 → 存笔记:笔记草稿只有这一处,段落菜单和框选弹窗都汇到这里。
+        noteDraft?.let { draft ->
+            FavoriteDialog(draft.page, draft.panes, onDismiss = { noteDraft = null },
+                initialQuote = draft.quote, writingNote = draft.writingNote) { pane, quote, note ->
+                vm.addFavorite(documentId, draft.page, pane, quote, note)
+                noteDraft = null
             }
         }
     }
 }
 
+@Composable
+private fun ReaderModes(mode: ReaderMode, pages: ReaderPages, onSelect: (ReaderMode) -> Unit) {
+    RetainSegmented(
+        options = ReaderMode.entries.map { entry ->
+            RetainSegment(
+                key = entry.name,
+                label = entry.label,
+                icon = when (entry) {
+                    ReaderMode.TRANSLATED -> RetainIcons.Translate
+                    ReaderMode.SIDE_BY_SIDE -> RetainIcons.Compare
+                    ReaderMode.SOURCE -> RetainIcons.BookOpen
+                },
+                enabled = pages.count(entry) > 0,
+            )
+        },
+        selected = mode.name,
+        onSelect = { key -> ReaderMode.entries.first { it.name == key }.let(onSelect) },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AiConversationPane(
-    vm: AppViewModel, documentId: String, book: BookRow?, openId: String?,
+    vm: AppViewModel, paper: ReaderPaper, book: BookRow?, openId: String?,
     onOpen: (String?) -> Unit, onAskPages: () -> Unit, onJump: (Int, BookPane) -> Unit, onBack: () -> Unit,
 ) {
     val conversations by vm.conversations.collectAsState()
     val settings by vm.aiSettings.collectAsState()
+    val documentId = paper.documentId
     val bookConversations = conversations.filter { it.documentId == documentId }
     var deleteTarget by remember { mutableStateOf<ConversationRow?>(null) }
     var newDialogOpen by remember { mutableStateOf(false) }
     val current = bookConversations.firstOrNull { it.conversationId == openId }
     if (current != null) {
-        ChatPane(vm, current, settings.ready, onBack = { onOpen(null) },
+        ChatPane(vm, current, settings.ready, onBack = { onOpen(null) }, reader = paper,
             onAskPages = onAskPages.takeIf { current.status == "open" }, onJump = onJump)
         return
     }
@@ -620,20 +646,27 @@ private fun AiConversationPane(
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 TopAppBar(title = { Text("AI 问答", color = skin.ink, maxLines = 1) },
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(RetainIcons.Back, "返回", tint = skin.ink) } },
-                    actions = { TextButton(onClick = onAskPages) { Text("指定页提问") } },
+                    navigationIcon = { RetainIconButton(RetainIcons.Back, "返回", onClick = onBack) },
+                    actions = { RetainChip("指定页提问", selected = false, onClick = onAskPages) },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = skin.paper,
                         navigationIconContentColor = skin.ink, titleContentColor = skin.ink))
                 if (bookConversations.isEmpty()) {
-                    Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Text(if (settings.ready) "还没有这本书的 AI 对话" else "请先在设置中配置 AI 接口", color = skin.muted)
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = { if (settings.ready) newDialogOpen = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型") }) { Text("新对话") }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyState(
+                            RetainIcons.Message,
+                            if (settings.ready) "还没有这本书的 AI 对话" else "请先在设置中配置 AI 接口",
+                            if (settings.ready) "针对当前页或指定页提问,回答会保留在这本书下" else "填好 API Key 与模型后即可开始提问",
+                            action = {
+                                RetainButton("新对话", onClick = {
+                                    if (settings.ready) newDialogOpen = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型")
+                                })
+                            },
+                        )
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState(), contentPadding = PaddingValues(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         items(bookConversations, key = { it.conversationId }) { conversation -> ConversationCard(conversation, onClick = { onOpen(conversation.conversationId) }, onDelete = { deleteTarget = conversation }) }
-                        item { Spacer(Modifier.height(8.dp)); Button(onClick = { if (settings.ready) newDialogOpen = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型") }) { Text("新对话") }; Spacer(Modifier.height(16.dp)) }
+                        item { Spacer(Modifier.height(8.dp)); RetainButton("新对话", onClick = { if (settings.ready) newDialogOpen = true else vm.toast("先到设置 → AI 接口填好 API Key 与模型") }); Spacer(Modifier.height(16.dp)) }
                     }
                 }
             }
@@ -654,24 +687,27 @@ private fun ReaderSidebar(
 ) {
     val skin = LocalRetainColors.current
     Column(Modifier.fillMaxSize().background(skin.paper)) {
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) { Text("阅读侧栏", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = skin.ink); Text("${currentPage + 1} / $pageCount", fontSize = 11.sp, color = skin.muted) }
-            IconButton(onClick = onClose) { Icon(RetainIcons.Close, "收起侧栏", tint = skin.ink) }
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            ReaderSidebarTab.entries.forEach { entry ->
-                val selected = tab == entry
-                TextButton(onClick = { onTab(entry) }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 2.dp)) {
-                    Text(entry.label, color = if (selected) skin.ink else skin.muted, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                }
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("阅读侧栏", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = skin.ink)
+                Text("${currentPage + 1} / $pageCount", fontSize = 12.sp, color = skin.muted)
             }
+            RetainIconButton(RetainIcons.Close, "收起侧栏", onClick = onClose)
         }
+        RetainSegmented(
+            options = ReaderSidebarTab.entries.map { RetainSegment(it.name, label = it.label) },
+            selected = tab.name,
+            onSelect = { key -> onTab(ReaderSidebarTab.entries.first { it.name == key }) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            stretch = true,
+        )
+        Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(skin.line))
         when (tab) {
             ReaderSidebarTab.HIGHLIGHTS -> HighlightList(highlights, pages, onJumpToHighlight, onRemoveHighlight)
             ReaderSidebarTab.SEARCH -> Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
-                OutlinedTextField(value = query, onValueChange = onQuery, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("搜索原文或译文") }, placeholder = { Text("输入至少两个字") })
-                Spacer(Modifier.height(10.dp))
+                RetainSearchField(query, onQuery, "搜索原文或译文（至少两个字）", Modifier.fillMaxWidth())
+                Spacer(Modifier.height(14.dp))
                 when {
                     searching -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), color = skin.accent) }
                     query.trim().length < 2 -> Text("搜索结果会列出页码，点击即可跳转。", color = skin.muted, fontSize = 12.sp)
@@ -688,7 +724,7 @@ private fun ReaderSidebar(
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { EmptyState(RetainIcons.Clock, "还没有阅读足迹", "翻页后会记录最近访问的页面") }
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(visitedPages, key = { it }) { page -> TextButton(onClick = { onJumpToPage(page, null) }, modifier = Modifier.fillMaxWidth()) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Text("第 ${page + 1} 页", color = if (page == currentPage) skin.accent else skin.ink); Spacer(Modifier.weight(1f)); if (page == currentPage) Text("当前", fontSize = 11.sp, color = skin.accent) } } }
+                    items(visitedPages, key = { it }) { page -> Row(Modifier.fillMaxWidth().clickable { onJumpToPage(page, null) }.defaultMinSize(minHeight = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Text("第 ${page + 1} 页", color = if (page == currentPage) skin.accent else skin.ink); Spacer(Modifier.weight(1f)); if (page == currentPage) Text("当前", fontSize = 11.sp, color = skin.accent) } }
                 }
             }
         }
@@ -697,32 +733,20 @@ private fun ReaderSidebar(
 
 @Composable
 private fun DeleteConversationDialog(row: ConversationRow, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    RetainDialog(onDismiss = onDismiss, title = "删除对话", confirmLabel = "删除", onConfirm = onConfirm) { Text("确定要删除「${row.title}」吗？删除后其他设备也会同步删除。", color = LocalRetainColors.current.danger) }
+    RetainDialog(onDismiss = onDismiss, title = "删除对话", confirmLabel = "删除", confirmTone = RetainTone.DANGER, onConfirm = onConfirm) { Text("确定要删除「${row.title}」吗？删除后其他设备也会同步删除。", color = LocalRetainColors.current.danger) }
 }
 
 @Composable
 private fun NewConversationDialog(title: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var name by remember { mutableStateOf(title) }
-    RetainDialog(onDismiss = onDismiss, title = "新对话", confirmLabel = "开始", onConfirm = { onConfirm(name) }, confirmEnabled = name.isNotBlank()) { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("对话标题") }, modifier = Modifier.fillMaxWidth()) }
+    RetainDialog(onDismiss = onDismiss, title = "新对话", confirmLabel = "开始", onConfirm = { onConfirm(name) }, confirmEnabled = name.isNotBlank()) {
+        RetainField(value = name, onValueChange = { name = it }, label = "对话标题", modifier = Modifier.fillMaxWidth())
+    }
 }
 
 @Composable
 private fun ReaderChromeButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    val skin = LocalRetainColors.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    Box(
-        Modifier
-            .scale(if (pressed) 0.94f else 1f)
-            .size(34.dp)
-            .clip(CircleShape)
-            .border(1.dp, skin.line, CircleShape)
-            .background(skin.paper, CircleShape)
-            .clickable(interaction, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, label, Modifier.size(16.dp), tint = skin.ink)
-    }
+    RetainIconButton(icon, label, onClick = onClick, tone = RetainTone.TONAL)
 }
 
 @Composable
@@ -736,6 +760,11 @@ private fun PaneLabel(text: String) {
     }
 }
 
+/** 存笔记的草稿:段落菜单和框选弹窗都汇到这一处。 */
+private data class NoteDraft(
+    val page: Int, val panes: List<BookPane>, val quote: String, val writingNote: Boolean = false,
+)
+
 @Composable
 private fun FavoriteDialog(
     pageIdx: Int,
@@ -748,30 +777,29 @@ private fun FavoriteDialog(
     var pane by remember { mutableStateOf(panes.first()) }
     var quote by remember { mutableStateOf(initialQuote) }
     var note by remember { mutableStateOf("") }
+    val dialog = rememberRetainDialogState()
     RetainDialog(
         onDismiss = onDismiss,
+        state = dialog,
+        closeOnConfirm = false,
         title = if (writingNote) "第 ${pageIdx + 1} 页笔记" else "收藏第 ${pageIdx + 1} 页的选段",
         confirmLabel = if (writingNote) "保存笔记" else "收藏",
-        onConfirm = { onConfirm(pane, quote.trim(), note.trim()) },
+        onConfirm = { dialog.dismiss { onConfirm(pane, quote.trim(), note.trim()) } },
         confirmEnabled = quote.isNotBlank() && (!writingNote || note.isNotBlank()),
     ) {
         if (panes.size > 1) {
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 panes.forEach { option ->
-                    TextButton(onClick = { pane = option }) {
-                        Text(if (option == pane) "✓ ${option.label}" else option.label)
-                    }
+                    RetainChip(option.label, selected = option == pane, onClick = { pane = option })
                 }
             }
         }
-        OutlinedTextField(
-            value = quote, onValueChange = { quote = it },
-            label = { Text("${pane.label}摘录") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5,
+        RetainField(
+            value = quote, onValueChange = { quote = it }, label = "${pane.label}摘录",
+            modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 5,
         )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = note, onValueChange = { note = it },
-            label = { Text(if (writingNote) "笔记内容" else "备注（可选）") },
+        RetainField(
+            value = note, onValueChange = { note = it }, label = if (writingNote) "笔记内容" else "备注（可选）",
             modifier = Modifier.fillMaxWidth(), minLines = if (writingNote) 4 else 2, maxLines = 8,
         )
     }

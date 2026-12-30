@@ -1,9 +1,18 @@
 package com.retainpdf.android.ui
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardType
@@ -26,6 +35,7 @@ internal fun PageQuestionDialog(
     val skin = LocalRetainColors.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val dialog = rememberRetainDialogState()
     var pane by remember { mutableStateOf(initialPane) }
     var start by remember { mutableStateOf((initialPage + 1).toString()) }
     var end by remember { mutableStateOf(start) }
@@ -50,12 +60,13 @@ internal fun PageQuestionDialog(
         }
     }
     val preview = excerpt
-    val ready = preview != null && prompt.isNotBlank() && settings.ready && reply == null && !sending
+    val ready = prompt.isNotBlank() && settings.ready && reply == null && !sending
     RetainDialog(
-        onDismiss = { if (!sending) onDismiss() }, title = "指定页提问",
-        confirmLabel = if (sending) "准备中…" else "确认发送", confirmEnabled = ready,
+        onDismiss = onDismiss, dismissEnabled = !sending, state = dialog, closeOnConfirm = false,
+        title = "指定页提问",
+        confirmLabel = if (sending) "准备中…" else "确认发送", confirmEnabled = ready && preview != null,
         onConfirm = {
-            if (ready && !sending && preview != null) {
+            if (ready && preview != null) {
                 sending = true
                 keyboard?.hide()
                 val question = preview.question(prompt)
@@ -67,7 +78,7 @@ internal fun PageQuestionDialog(
                             return@launch
                         }
                         val id = vm.mainConversation(documentId, book?.title ?: "论文问答")
-                        if (vm.askAi(id, book?.title, question)) onSent(id)
+                        if (vm.askAi(id, documentId, question)) dialog.dismiss { onSent(id) }
                         else error = "另一条回答正在生成，请稍后再试。"
                     } catch (e: CancellationException) {
                         throw e
@@ -83,17 +94,17 @@ internal fun PageQuestionDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (option in BookPane.entries) {
                 val available = if (option == BookPane.SOURCE) source != null else translated != null
-                if (available) FilterChip(selected = option == pane, enabled = !sending, onClick = { pane = option },
-                    label = { Text("使用${option.label}") })
+                if (available) RetainChip("使用${option.label}", selected = option == pane, enabled = !sending, onClick = { pane = option })
             }
         }
         Text("PDF 共 ${pdf.pageCount} 页，每次最多 $MAX_QUESTION_PAGES 页、$MAX_EXCERPT_CHARS 字符。", color = skin.muted)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             @Composable
             fun pageField(value: String, label: String, change: (String) -> Unit) {
-                OutlinedTextField(value, { change(it.filter(Char::isDigit).take(9)) },
-                    singleLine = true, label = { Text(label) }, modifier = Modifier.weight(1f),
-                    enabled = !sending, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                RetainField(
+                    value = value, onValueChange = { change(it.filter(Char::isDigit).take(9)) }, label = label,
+                    modifier = Modifier.weight(1f), enabled = !sending, keyboardType = KeyboardType.Number,
+                )
             }
             pageField(start, "起始页") {
                 if (end == start) end = it
@@ -103,14 +114,18 @@ internal fun PageQuestionDialog(
         }
         when {
             range == null -> Text("请填写有效的连续页码，结束页不能早于起始页。", color = skin.danger)
-            preview != null -> OutlinedTextField(preview.preview, {}, readOnly = true,
-                label = { Text("发送预览 · ${range.label}") }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6)
+            preview != null -> RetainField(
+                value = preview.preview, onValueChange = {}, label = "发送预览 · ${range.label}",
+                modifier = Modifier.fillMaxWidth(), readOnly = true, minLines = 2, maxLines = 6,
+            )
             error == null -> Text("正在本机提取文字…", color = skin.muted)
         }
-        OutlinedTextField(prompt, { prompt = it }, label = { Text("你的问题") },
-            modifier = Modifier.fillMaxWidth(), enabled = !sending, maxLines = 4)
+        RetainField(
+            value = prompt, onValueChange = { prompt = it }, label = "你的问题",
+            modifier = Modifier.fillMaxWidth(), enabled = !sending, minLines = 2, maxLines = 4,
+        )
         Text("确认后，会将上方摘录、问题、书名和本书主对话历史发给所选模型。摘录随对话保存和同步，不发送整份 PDF 或笔迹。",
-            Modifier.padding(top = 6.dp), color = skin.muted, style = MaterialTheme.typography.bodySmall)
+            color = skin.muted, style = MaterialTheme.typography.bodySmall)
         val hint = error ?: when {
             !settings.ready -> "请先在设置中配置 AI 接口和模型。"
             reply != null -> "请等当前回答完成后再发送。"

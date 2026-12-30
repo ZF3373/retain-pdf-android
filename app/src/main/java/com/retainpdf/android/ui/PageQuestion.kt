@@ -1,13 +1,17 @@
 package com.retainpdf.android.ui
 
 import com.retainpdf.android.data.BookPane
+import com.retainpdf.android.data.PaperPage
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.StringWriter
 
 internal const val MAX_QUESTION_PAGES = 5
@@ -69,11 +73,54 @@ internal class PageExcerpt(val range: QuestionPages, text: Map<Int, String>) {
 
 internal suspend fun QuestionPages.extract(pdf: PdfDocumentHolder): PageExcerpt = withContext(Dispatchers.IO) {
     if (!pdf.matchesDiskFile()) throw PageTextException("文件已变化，请重新打开文档。")
-    val job = coroutineContext
+    val text = extractPages(pdf.file, pages.toSet())
+    if (!pdf.matchesDiskFile()) throw PageTextException("文件已变化，请重新打开文档。")
+    PageExcerpt(this@extract, text)
+}
+
+/** 发送时的页码和文件快照。翻页、换栏、切书均不会改变已发起的请求。 */
+internal data class ReaderPaper(
+    val documentId: String, val page: Int, val mode: ReaderMode,
+    val source: PdfDocumentHolder?, val translated: PdfDocumentHolder?,
+)
+
+/** 调用方在 IO 线程上执行。阅读器复用打开时的文件，独立按书对话只读首页。 */
+internal suspend fun AppViewModel.paperPages(documentId: String, reader: ReaderPaper?): List<PaperPage> {
+    check(reader == null || reader.documentId == documentId) { "论文已切换，请重新打开对话" }
+    val result = mutableListOf<PaperPage>()
+    for (pane in BookPane.entries) {
+        currentCoroutineContext().ensureActive()
+        val pdf = if (pane == BookPane.SOURCE) reader?.source else reader?.translated
+        try {
+            // 打开的文件被同步替换后，不得悄悄改用磁盘上的新版或另一个翻译任务。
+            val file = when {
+                reader != null -> pdf?.takeIf { it.matchesDiskFile() }?.file
+                pane == BookPane.SOURCE -> library.book(documentId)?.let(library::sourcePdf)
+                else -> translatedPdf(documentId)?.file
+            } ?: continue
+            val current = reader?.page?.takeIf { it in 1..(pdf?.pageCount ?: 0) }
+            val selected = setOfNotNull(1, current)
+            val text = extractPages(file, selected)
+            if (pdf != null && !pdf.matchesDiskFile()) continue
+            for ((page, value) in text) {
+                val visible = page == current && (reader?.mode == ReaderMode.SIDE_BY_SIDE || reader?.mode == ReaderMode.single(pane))
+                result += PaperPage(pane, page, value.replace("\u0000", "").trim(), visible)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 一栏损坏或无文字层时，另一栏和书库摘要仍可用。
+        }
+    }
+    return result
+}
+
+/** 首页与当前页可相隔很远。每个文件只打开一次，不提取中间页。 */
+private suspend fun extractPages(file: File, selected: Set<Int>): Map<Int, String> {
+    val job = currentCoroutineContext()
     val text = mutableMapOf<Int, String>()
     val buffer = StringWriter()
-    val selected = pages
-    PDDocument.load(pdf.file).use { document ->
+    PDDocument.load(file).use { document ->
         val stripper = object : PDFTextStripper() {
             private var glyphs = 0
 
@@ -92,11 +139,10 @@ internal suspend fun QuestionPages.extract(pdf: PdfDocumentHolder): PageExcerpt 
                 super.processTextPosition(text)
             }
         }
-        stripper.startPage = selected.first
-        stripper.endPage = selected.last
+        stripper.startPage = selected.min()
+        stripper.endPage = selected.max()
         stripper.sortByPosition = true
         stripper.writeText(document, buffer)
     }
-    if (!pdf.matchesDiskFile()) throw PageTextException("文件已变化，请重新打开文档。")
-    PageExcerpt(this@extract, text)
+    return text
 }

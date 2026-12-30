@@ -10,10 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,7 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.retainpdf.android.core.ai.AiProviders
@@ -69,7 +65,8 @@ internal fun AiSettingsSection(vm: AppViewModel, onShowModels: (ModelPickerReque
         Spacer(Modifier.height(12.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AiProviders.ALL.forEach { option ->
-                FilterChip(
+                RetainChip(
+                    option.label,
                     selected = provider == option.id,
                     onClick = {
                         provider = option.id
@@ -77,53 +74,47 @@ internal fun AiSettingsSection(vm: AppViewModel, onShowModels: (ModelPickerReque
                         model = option.defaultModel
                         protocol = option.protocol
                     },
-                    label = { Text(option.label) },
                 )
             }
         }
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
+        RetainField(
             value = apiKey,
             onValueChange = { apiKey = it },
-            label = { Text(if (saved.hasKey && provider == saved.provider) "API Key(已保存,留空不改)" else "API Key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+            label = if (saved.hasKey && provider == saved.provider) "API Key(已保存,留空不改)" else "API Key",
             modifier = Modifier.fillMaxWidth(),
+            password = true,
         )
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth()) {
-            OutlinedTextField(
+            RetainField(
                 value = baseUrl,
                 onValueChange = { baseUrl = it },
-                label = { Text("接口地址") },
-                placeholder = { Text(definition.baseUrl.ifBlank { "https://…/v1" }) },
-                singleLine = true,
+                label = "接口地址",
+                placeholder = definition.baseUrl.ifBlank { "https://…/v1" },
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            OutlinedTextField(
+            RetainField(
                 value = model,
                 onValueChange = { model = it },
-                label = { Text("模型") },
-                placeholder = { Text(definition.defaultModel.ifBlank { "模型名" }) },
-                singleLine = true,
+                label = "模型",
+                placeholder = definition.defaultModel.ifBlank { "模型名" },
                 modifier = Modifier.weight(1f).focusRequester(modelFocus),
             )
         }
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("协议", fontSize = 12.sp, color = skin.muted)
-            Spacer(Modifier.width(8.dp))
-            FilterChip(
+            RetainChip(
+                "OpenAI Responses",
                 selected = protocol != AiProviders.PROTOCOL_ANTHROPIC,
                 onClick = { protocol = AiProviders.PROTOCOL_RESPONSES },
-                label = { Text("OpenAI Responses") },
             )
-            Spacer(Modifier.width(8.dp))
-            FilterChip(
+            RetainChip(
+                "Anthropic",
                 selected = protocol == AiProviders.PROTOCOL_ANTHROPIC,
                 onClick = { protocol = AiProviders.PROTOCOL_ANTHROPIC },
-                label = { Text("Anthropic") },
             )
         }
         if (AiProviders.isZhipuBaseUrl(baseUrl.ifBlank { definition.baseUrl }) && protocol != AiProviders.PROTOCOL_ANTHROPIC) {
@@ -132,15 +123,19 @@ internal fun AiSettingsSection(vm: AppViewModel, onShowModels: (ModelPickerReque
         }
         Spacer(Modifier.height(12.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(
+            RetainButton(
+                "保存设置",
                 onClick = { vm.saveAiSettings(provider, baseUrl, effectiveModel, protocol, apiKey.ifBlank { null }) },
                 enabled = effectiveModel.isNotBlank(),
-            ) { Text("保存设置") }
-            OutlinedButton(
+            )
+            RetainButton(
+                if (testing) "检测中…" else "检测接口",
                 onClick = { vm.testAiConnection(provider, baseUrl, effectiveModel, protocol, apiKey.ifBlank { null }) },
                 enabled = !testing && hasKey && effectiveModel.isNotBlank(),
-            ) { Text(if (testing) "检测中…" else "检测接口") }
-            OutlinedButton(
+                tone = RetainTone.TONAL,
+            )
+            RetainButton(
+                "拉取模型",
                 onClick = {
                     onShowModels(
                         ModelPickerRequest(
@@ -153,7 +148,8 @@ internal fun AiSettingsSection(vm: AppViewModel, onShowModels: (ModelPickerReque
                     )
                 },
                 enabled = hasKey,
-            ) { Text("拉取模型") }
+                tone = RetainTone.TONAL,
+            )
         }
         Spacer(Modifier.height(4.dp))
         Text(
